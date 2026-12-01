@@ -37,27 +37,33 @@ export function DisasterMemoryPage({
         description="Pre-event structural baselines compared against post-event observations to surface occluded or missing assets."
         context={<ProvenanceTag provenance="sample_demonstration" />}
         actions={
-          <>
-            <div className="relative">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative w-full sm:w-auto">
+              <label htmlFor="memory-search-input" className="sr-only">
+                Filter disaster memory records
+              </label>
               <Search
-                className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500"
+                className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-400"
                 aria-hidden="true"
               />
               <input
+                id="memory-search-input"
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Filter assets or sectors..."
-                aria-label="Filter disaster memory records"
-                className="rounded border border-[#283650] bg-[#0D131F] py-1.5 pl-8 pr-3 text-xs text-slate-200 placeholder:text-slate-500 focus-visible:outline-2 focus-visible:outline-cyan-400"
+                className="w-full rounded border border-[#283650] bg-[#0D131F] py-1.5 pl-8 pr-3 text-xs text-slate-200 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-cyan-400 sm:w-56"
               />
             </div>
 
+            <label htmlFor="memory-type-filter" className="sr-only">
+              Filter by infrastructure type
+            </label>
             <select
+              id="memory-type-filter"
               value={typeFilter}
               onChange={(e) => setTypeFilter(e.target.value)}
-              aria-label="Filter by infrastructure type"
-              className="rounded border border-[#283650] bg-[#0D131F] px-2.5 py-1.5 text-xs text-slate-200 focus-visible:outline-2 focus-visible:outline-cyan-400"
+              className="w-full rounded border border-[#283650] bg-[#0D131F] px-2.5 py-1.5 text-xs text-slate-200 focus-visible:outline-2 focus-visible:outline-cyan-400 sm:w-auto"
             >
               <option value="ALL">All Asset Classes</option>
               <option value="bridge">Bridges</option>
@@ -66,7 +72,7 @@ export function DisasterMemoryPage({
               <option value="substation">Power Substations</option>
               <option value="shelter">Evacuation Shelters</option>
             </select>
-          </>
+          </div>
         }
       />
 
@@ -92,20 +98,26 @@ export function DisasterMemoryPage({
       {/* Before vs Post-Event Comparison Table */}
       <Panel
         title="Baseline vs. Post-Event Change Ledger"
-        subtitle={`Showing ${filteredRecords.length} of ${memoryRecords.length} tracked infrastructure baselines`}
+        subtitle={`Tracking ${filteredRecords.length} of ${memoryRecords.length} pre-event infrastructure baselines to expose assets hidden by cloud, smoke, or canopy`}
       >
+        <div aria-live="polite" className="sr-only">
+          Showing {filteredRecords.length} of {memoryRecords.length} baseline records.
+        </div>
         {filteredRecords.length === 0 ? (
           <p className="text-xs text-slate-400">No baseline records match your filter criteria.</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
+              <caption className="sr-only">
+                Baseline vs. post-event infrastructure change ledger
+              </caption>
               <thead>
                 <tr className="border-b border-[#1C273E] font-mono text-[10px] uppercase tracking-wider text-slate-400">
-                  <th className="py-2 pr-3 font-medium">Asset & Sector</th>
-                  <th className="py-2 px-3 font-medium">Pre-Event Baseline</th>
-                  <th className="py-2 px-3 font-medium">Current Observed State</th>
-                  <th className="py-2 px-3 font-medium">Delta Summary</th>
-                  <th className="py-2 pl-3 text-right font-medium">Conf.</th>
+                  <th scope="col" className="py-2 pr-3 font-medium">Asset & Sector</th>
+                  <th scope="col" className="py-2 px-3 font-medium">Pre-Event Baseline</th>
+                  <th scope="col" className="py-2 px-3 font-medium">Current Observed State</th>
+                  <th scope="col" className="py-2 px-3 font-medium">Delta Summary</th>
+                  <th scope="col" className="py-2 pl-3 text-right font-medium">Conf.</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#151F33]">
@@ -116,22 +128,22 @@ export function DisasterMemoryPage({
                         <span className="font-mono font-semibold text-cyan-300">
                           {rec.sectorCode}
                         </span>
-                        <span className="font-mono text-[10px] text-slate-500">{rec.id}</span>
+                        <span className="font-mono text-[10px] text-slate-400">{rec.id}</span>
                       </div>
                       <div className="mt-0.5 font-medium text-slate-100">{rec.assetName}</div>
-                      <div className="mt-1 font-mono text-[10px] text-slate-500">
+                      <div className="mt-1 font-mono text-[10px] text-slate-400">
                         Obs: {rec.sourceObservationIds.join(', ')}
                       </div>
                     </td>
                     <td className="py-3 px-3 text-slate-300">
                       <div>{rec.baselineState}</div>
-                      <div className="mt-1 font-mono text-[10px] text-slate-500">
+                      <div className="mt-1 font-mono text-[10px] text-slate-400">
                         Ref: {rec.baselineDate}
                       </div>
                     </td>
                     <td className="py-3 px-3 text-slate-200">
                       <div>{rec.currentObservedState}</div>
-                      <div className="mt-1 font-mono text-[10px] text-slate-500">
+                      <div className="mt-1 font-mono text-[10px] text-slate-400">
                         Updated: {rec.postEventDate}
                       </div>
                     </td>

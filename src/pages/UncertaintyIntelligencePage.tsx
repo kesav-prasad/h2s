@@ -1,14 +1,4 @@
-import { useMemo, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Cell,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { Suspense, lazy, useId, useMemo, useState } from 'react';
 import { Compass } from 'lucide-react';
 import {
   PageHeader,
@@ -83,6 +73,10 @@ function categoryLabel(category: Exclude<UncertaintyCategory, 'ALL'>): string {
   }
 }
 
+const UncertaintyDriverChart = lazy(
+  () => import('@/components/charts/UncertaintyDriverChart'),
+);
+
 export function UncertaintyIntelligencePage({
   sectors,
   detections,
@@ -90,6 +84,22 @@ export function UncertaintyIntelligencePage({
   onInspectSector,
 }: UncertaintyIntelligencePageProps) {
   const [categoryFilter, setCategoryFilter] = useState<UncertaintyCategory>('ALL');
+  const [chartOpen, setChartOpen] = useState(false);
+  const chartDescId = useId();
+
+  const sectorById = useMemo(() => {
+    const map = new Map<string, DisasterSector>();
+    for (const s of sectors) map.set(s.id, s);
+    return map;
+  }, [sectors]);
+
+  const nbvBySectorId = useMemo(() => {
+    const map = new Map<string, NextBestViewRecommendation>();
+    for (const r of nbvRecommendations) {
+      if (!map.has(r.sectorId)) map.set(r.sectorId, r);
+    }
+    return map;
+  }, [nbvRecommendations]);
 
   const uncertainDetections = useMemo(
     () =>
@@ -107,7 +117,14 @@ export function UncertaintyIntelligencePage({
     [uncertainDetections, categoryFilter],
   );
 
-  const rankedSectors = useMemo(() => rankSectorsByInvestigationNeed(sectors), [sectors]);
+  const rankedSectorsWithRisk = useMemo(
+    () =>
+      rankSectorsByInvestigationNeed(sectors).map((sector) => ({
+        sector,
+        riskIndex: computeSectorRiskIndex(sector),
+      })),
+    [sectors],
+  );
 
   const driverBreakdown = useMemo(
     () =>
@@ -196,6 +213,9 @@ export function UncertaintyIntelligencePage({
         title="Uncertain Detection Audit"
         subtitle="Structured diagnostic breakdown preventing premature rescue commitment on unverified observations."
       >
+        <div aria-live="polite" className="sr-only">
+          Showing {filteredDetections.length} uncertain detections.
+        </div>
         {filteredDetections.length === 0 ? (
           <p className="text-xs text-slate-400">
             No uncertain detections fall under the selected uncertainty category.
@@ -203,8 +223,8 @@ export function UncertaintyIntelligencePage({
         ) : (
           <div className="space-y-3">
             {filteredDetections.map((det) => {
-              const sector = sectors.find((s) => s.id === det.sectorId);
-              const linkedNbv = nbvRecommendations.find((r) => r.sectorId === det.sectorId);
+              const sector = sectorById.get(det.sectorId);
+              const linkedNbv = nbvBySectorId.get(det.sectorId);
               const category = classifyDriverCategory(det.uncertaintyDriver);
 
               return (
@@ -239,7 +259,7 @@ export function UncertaintyIntelligencePage({
                   {/* 5 Explicit Questions per Detection */}
                   <dl className="mt-3 grid grid-cols-1 gap-3 border-t border-[#1B2538] pt-3 md:grid-cols-2 lg:grid-cols-4">
                     <div>
-                      <dt className="text-[11px] text-slate-500">Why Confidence Is Low</dt>
+                      <dt className="text-[11px] text-slate-400">Why Confidence Is Low</dt>
                       <dd className="mt-0.5 font-mono text-slate-200">
                         {formatPct(det.confidence)} confidence ·{' '}
                         <span className="text-amber-300">
@@ -249,16 +269,16 @@ export function UncertaintyIntelligencePage({
                     </div>
 
                     <div>
-                      <dt className="text-[11px] text-slate-500">Preventing Verification</dt>
+                      <dt className="text-[11px] text-slate-400">Preventing Verification</dt>
                       <dd className="mt-0.5 text-slate-300">{det.rationale}</dd>
                     </div>
 
                     <div>
-                      <dt className="text-[11px] text-slate-500">Potentially Affected (Unverified)</dt>
+                      <dt className="text-[11px] text-slate-400">Potentially Affected (Unverified)</dt>
                       <dd className="mt-0.5 font-mono text-slate-200">
                         {formatNumber(det.potentiallyAffected)} near detection
                         {sector ? (
-                          <span className="block text-[10px] text-slate-500">
+                          <span className="block text-[10px] text-slate-400">
                             Sector est.: {formatNumber(sector.potentiallyAffectedPeople)}
                           </span>
                         ) : null}
@@ -266,7 +286,7 @@ export function UncertaintyIntelligencePage({
                     </div>
 
                     <div>
-                      <dt className="text-[11px] text-slate-500">Additional Evidence Needed</dt>
+                      <dt className="text-[11px] text-slate-400">Additional Evidence Needed</dt>
                       <dd className="mt-0.5 text-cyan-200">
                         {linkedNbv
                           ? `${linkedNbv.id}: ${formatModalityLabel(linkedNbv.recommendedModality)} at ${linkedNbv.recommendedAngleDeg}° (${linkedNbv.recommendedAltitudeM} m)`
@@ -284,23 +304,24 @@ export function UncertaintyIntelligencePage({
       {/* Sector Epistemic Risk Queue */}
       <Panel
         title="Sector Epistemic Risk Ranking"
-        subtitle="Prioritised by uncertainty × hazard severity × potentially affected population."
+        subtitle="Prioritised by uncertainty × hazard severity × potentially affected population to guide aerial re-tasking before rescue commitment."
       >
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
+            <caption className="sr-only">Sector epistemic risk ranking</caption>
             <thead>
               <tr className="border-b border-[#1B2538] font-mono text-[11px] text-slate-400">
-                <th className="py-2 pr-3 font-medium">Sector</th>
-                <th className="py-2 px-3 font-medium">Priority</th>
-                <th className="py-2 px-3 font-medium">Primary Barrier</th>
-                <th className="py-2 px-3 text-right font-medium">Uncertainty</th>
-                <th className="py-2 px-3 text-right font-medium">Affected Est.</th>
-                <th className="py-2 px-3 text-right font-medium">Risk Index</th>
-                <th className="py-2 pl-3 text-right font-medium">Action</th>
+                <th scope="col" className="py-2 pr-3 font-medium">Sector</th>
+                <th scope="col" className="py-2 px-3 font-medium">Priority</th>
+                <th scope="col" className="py-2 px-3 font-medium">Primary Barrier</th>
+                <th scope="col" className="py-2 px-3 text-right font-medium">Uncertainty</th>
+                <th scope="col" className="py-2 px-3 text-right font-medium">Affected Est.</th>
+                <th scope="col" className="py-2 px-3 text-right font-medium">Risk Index</th>
+                <th scope="col" className="py-2 pl-3 text-right font-medium">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#161F31]">
-              {rankedSectors.map((sector) => (
+              {rankedSectorsWithRisk.map(({ sector, riskIndex }) => (
                 <tr key={sector.id} className="hover:bg-[#121A2A]/70">
                   <td className="py-2.5 pr-3">
                     <div className="font-mono font-semibold text-slate-100">{sector.code}</div>
@@ -322,7 +343,7 @@ export function UncertaintyIntelligencePage({
                     {formatNumber(sector.potentiallyAffectedPeople)}
                   </td>
                   <td className="py-2.5 px-3 text-right font-mono text-red-400">
-                    {computeSectorRiskIndex(sector).toFixed(1)}
+                    {riskIndex.toFixed(1)}
                   </td>
                   <td className="py-2.5 pl-3 text-right">
                     <button
@@ -342,51 +363,39 @@ export function UncertaintyIntelligencePage({
       </Panel>
 
       {/* Progressive Disclosure: Driver Distribution Chart */}
-      <details className="rounded-md border border-[#1B2538] bg-[#0D131F]">
-        <summary className="cursor-pointer px-4 py-3 text-xs font-medium text-slate-300 hover:bg-[#121A2A]/50">
+      <details
+        open={chartOpen}
+        onToggle={(e) => setChartOpen(e.currentTarget.open)}
+        className="rounded-md border border-[#1B2538] bg-[#0D131F]"
+      >
+        <summary className="cursor-pointer rounded px-4 py-3 text-xs font-medium text-slate-300 hover:bg-[#121A2A]/50 focus-visible:outline-2 focus-visible:outline-cyan-400">
           Uncertainty Barrier Distribution Chart
         </summary>
         <div className="border-t border-[#1B2538] p-4">
-          <div className="h-56 w-full">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart
-                data={driverBreakdown}
-                layout="vertical"
-                margin={{ top: 8, right: 20, bottom: 8, left: 24 }}
+          <p id={chartDescId} className="sr-only">
+            Average epistemic uncertainty by barrier:{' '}
+            {driverBreakdown
+              .map((d) => `${d.label}: ${d.avgUncertaintyPct}% across ${d.count} detections`)
+              .join('; ')}
+            .
+          </p>
+          <div
+            className="h-56 w-full"
+            role="img"
+            aria-label="Uncertainty barrier distribution bar chart"
+            aria-describedby={chartDescId}
+          >
+            {chartOpen ? (
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+                    Loading barrier chart...
+                  </div>
+                }
               >
-                <CartesianGrid stroke="#172238" strokeDasharray="3 3" horizontal={false} />
-                <XAxis
-                  type="number"
-                  domain={[0, 100]}
-                  unit="%"
-                  tick={{ fill: '#94A3B8', fontSize: 11 }}
-                  stroke="#24324D"
-                />
-                <YAxis
-                  type="category"
-                  dataKey="label"
-                  width={130}
-                  tick={{ fill: '#CBD5E1', fontSize: 11 }}
-                  stroke="#24324D"
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#0D131F',
-                    borderColor: '#283650',
-                    fontSize: '12px',
-                    color: '#E2E8F0',
-                  }}
-                />
-                <Bar dataKey="avgUncertaintyPct" name="Avg Uncertainty (%)" radius={[0, 3, 3, 0]}>
-                  {driverBreakdown.map((entry) => (
-                    <Cell
-                      key={entry.driver}
-                      fill={entry.avgUncertaintyPct >= 70 ? '#F59E0B' : '#22D3EE'}
-                    />
-                  ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+                <UncertaintyDriverChart data={driverBreakdown} />
+              </Suspense>
+            ) : null}
           </div>
         </div>
       </details>

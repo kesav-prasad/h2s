@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useId, type ReactNode } from 'react';
 import { WORKFLOW_STAGES } from '@/utils/formatters';
 import type { DataProvenance, InvestigationPriority, PageId, WorkflowStage } from '@/types/disaster';
 
@@ -39,16 +39,20 @@ interface PanelProps {
 }
 
 export function Panel({ title, subtitle, action, children, className = '' }: PanelProps) {
+  const headingId = useId();
   return (
     <section
+      aria-labelledby={headingId}
       className={`flex flex-col rounded-md border border-[#1B2538] bg-[#0D131F] ${className}`}
     >
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[#1B2538] px-4 py-3">
         <div className="min-w-0">
-          <h2 className="text-sm font-medium text-slate-100">{title}</h2>
+          <h2 id={headingId} className="text-sm font-medium text-slate-100">
+            {title}
+          </h2>
           {subtitle ? <p className="mt-0.5 text-xs text-slate-400">{subtitle}</p> : null}
         </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
+        {action ? <div className="max-w-full">{action}</div> : null}
       </header>
       <div className="flex-1 p-4">{children}</div>
     </section>
@@ -85,9 +89,9 @@ export function MetricReadout({
         <span className={`font-mono text-xl font-semibold tracking-tight ${valueColor[tone]}`}>
           {value}
         </span>
-        {unit ? <span className="font-mono text-xs text-slate-500">{unit}</span> : null}
+        {unit ? <span className="font-mono text-xs text-slate-400">{unit}</span> : null}
       </div>
-      <div className="mt-0.5 text-xs text-slate-500">{subline}</div>
+      <div className="mt-0.5 text-xs text-slate-400">{subline}</div>
     </div>
   );
 }
@@ -212,8 +216,8 @@ export function FiveStageLoopBar({
   onSelectPage: (page: PageId) => void;
 }) {
   return (
-    <nav aria-label="Five-stage operational workflow" className="overflow-x-auto">
-      <ol className="flex min-w-max items-center gap-1">
+    <nav aria-label="Five-stage operational workflow" className="max-w-full overflow-x-auto">
+      <ol className="flex min-w-max items-center gap-1 px-0.5 py-1">
         {OPERATIONAL_LOOP_STAGES.map((stage, idx) => {
           const isActive = stage.pages.includes(activePage);
           return (
@@ -229,7 +233,13 @@ export function FiveStageLoopBar({
                     : 'text-slate-400 hover:bg-[#121A2A] hover:text-slate-200'
                 }`}
               >
-                <span className="font-mono text-[10px] text-slate-500">{stage.step}</span>
+                <span
+                  className={`font-mono text-[10px] ${
+                    isActive ? 'text-cyan-300' : 'text-slate-400'
+                  }`}
+                >
+                  {stage.step}
+                </span>
                 <span>{stage.label}</span>
               </button>
               {idx < OPERATIONAL_LOOP_STAGES.length - 1 ? (
@@ -266,7 +276,7 @@ export function WorkflowPipelineBar({ activeStage }: WorkflowPipelineBarProps) {
                     ? 'border border-cyan-500/50 bg-cyan-950/40 text-cyan-200'
                     : isComplete
                       ? 'text-slate-300'
-                      : 'text-slate-500'
+                      : 'text-slate-400'
                 }`}
                 title={stage.description}
               >

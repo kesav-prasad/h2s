@@ -49,7 +49,7 @@ async function decodeImageDimensionsAndDraw(
 ): Promise<{
   width: number;
   height: number;
-  drawToCanvas: (canvas: HTMLCanvasElement, targetW: number, targetH: number) => void;
+  drawToCanvas: (canvas: HTMLCanvasElement, targetW: number, targetH: number, opaque?: boolean) => void;
   cleanup: () => void;
 } | null> {
   if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -62,8 +62,8 @@ async function decodeImageDimensionsAndDraw(
       return {
         width: bitmap.width,
         height: bitmap.height,
-        drawToCanvas(canvas, targetW, targetH) {
-          const ctx = canvas.getContext('2d');
+        drawToCanvas(canvas, targetW, targetH, opaque = false) {
+          const ctx = canvas.getContext('2d', opaque ? { alpha: false } : undefined);
           if (ctx) {
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
@@ -84,11 +84,18 @@ async function decodeImageDimensionsAndDraw(
     const img = new Image();
     let settled = false;
 
+    const releaseImg = () => {
+      img.onload = null;
+      img.onerror = null;
+      img.src = '';
+    };
+
     const finish = (value: Awaited<ReturnType<typeof decodeImageDimensionsAndDraw>>) => {
       if (settled) return;
       settled = true;
       window.clearTimeout(timeoutId);
       if (!value) {
+        releaseImg();
         URL.revokeObjectURL(objectUrl);
       }
       resolve(value);
@@ -102,8 +109,8 @@ async function decodeImageDimensionsAndDraw(
       finish({
         width: img.naturalWidth || img.width,
         height: img.naturalHeight || img.height,
-        drawToCanvas(canvas, targetW, targetH) {
-          const ctx = canvas.getContext('2d');
+        drawToCanvas(canvas, targetW, targetH, opaque = false) {
+          const ctx = canvas.getContext('2d', opaque ? { alpha: false } : undefined);
           if (ctx) {
             ctx.imageSmoothingEnabled = true;
             ctx.imageSmoothingQuality = 'high';
@@ -111,6 +118,7 @@ async function decodeImageDimensionsAndDraw(
           }
         },
         cleanup() {
+          releaseImg();
           URL.revokeObjectURL(objectUrl);
         },
       });
@@ -169,6 +177,10 @@ export async function preprocessDisasterImage(
   }
 
   try {
+    if (options.signal?.aborted) {
+      throw new DOMException('Image preprocessing cancelled.', 'AbortError');
+    }
+
     const originalDimensions = { width: decoded.width, height: decoded.height };
     const aspectRatio = Math.round((decoded.width / decoded.height) * 1000) / 1000;
     const target = computeTargetDimensions(decoded.width, decoded.height, maxDimension);
@@ -187,13 +199,19 @@ export async function preprocessDisasterImage(
       };
     }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = target.width;
-    canvas.height = target.height;
-    decoded.drawToCanvas(canvas, target.width, target.height);
-
     const outputMime = file.type === 'image/webp' ? 'image/webp' : 'image/jpeg';
-    const blob = await canvasToBlobAsync(canvas, outputMime, quality);
+    const canvas = document.createElement('canvas');
+    let blob: Blob | null = null;
+    try {
+      canvas.width = target.width;
+      canvas.height = target.height;
+      decoded.drawToCanvas(canvas, target.width, target.height, outputMime === 'image/jpeg');
+      blob = await canvasToBlobAsync(canvas, outputMime, quality);
+    } finally {
+      // Release canvas backing store immediately rather than waiting for GC
+      canvas.width = 0;
+      canvas.height = 0;
+    }
 
     if (options.signal?.aborted) {
       throw new DOMException('Image preprocessing cancelled.', 'AbortError');

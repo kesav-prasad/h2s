@@ -51,23 +51,42 @@ export function NextBestViewPage({
   onUpdateNbvStatus,
 }: NextBestViewPageProps) {
   const [compareIds, setCompareIds] = useState<string[]>([]);
+  const compareIdSet = useMemo(() => new Set(compareIds), [compareIds]);
+
+  const rankedByScore = useMemo(
+    () =>
+      nbvRecommendations
+        .map((rec) => ({
+          rec,
+          effScore: scoreNbvEfficiency(rec),
+          routeKm: computeRouteDistanceKm(rec.flightWaypoints),
+        }))
+        .sort((a, b) => b.effScore - a.effScore)
+        .map((entry, idx) => ({ ...entry, computedRank: idx + 1 })),
+    [nbvRecommendations],
+  );
 
   const sortedRecommendations = useMemo(
     () =>
-      [...nbvRecommendations].sort((a, b) => {
-        if (a.sectorId === selectedSectorId && b.sectorId !== selectedSectorId) return -1;
-        if (b.sectorId === selectedSectorId && a.sectorId !== selectedSectorId) return 1;
-        return a.priorityRank - b.priorityRank;
+      [...rankedByScore].sort((a, b) => {
+        if (a.rec.sectorId === selectedSectorId && b.rec.sectorId !== selectedSectorId) return -1;
+        if (b.rec.sectorId === selectedSectorId && a.rec.sectorId !== selectedSectorId) return 1;
+        return a.computedRank - b.computedRank;
       }),
-    [nbvRecommendations, selectedSectorId],
+    [rankedByScore, selectedSectorId],
   );
 
   const activeMapRecs = useMemo(
     () =>
-      sortedRecommendations.filter((r) =>
-        compareIds.length > 0 ? compareIds.includes(r.id) : true,
-      ),
-    [sortedRecommendations, compareIds],
+      sortedRecommendations
+        .filter((entry) => (compareIdSet.size > 0 ? compareIdSet.has(entry.rec.id) : true))
+        .map((entry) => entry.rec),
+    [sortedRecommendations, compareIdSet],
+  );
+
+  const comparedEntries = useMemo(
+    () => sortedRecommendations.filter((entry) => compareIdSet.has(entry.rec.id)),
+    [sortedRecommendations, compareIdSet],
   );
 
   function toggleCompare(id: string) {
@@ -95,7 +114,7 @@ export function NextBestViewPage({
         <div className="space-y-4 xl:col-span-5">
           <Panel
             title="Recommended Reconnaissance Paths"
-            subtitle="Waypoints grounded to sector telemetry; select a target to inspect corridor."
+            subtitle="Waypoints grounded to sector telemetry; matches sensor modality, gimbal angle, and altitude to resolve each zone's dominant uncertainty barrier."
           >
             <TacticalMap
               center={mission.centerCoords}
@@ -104,7 +123,7 @@ export function NextBestViewPage({
               nbvRecommendations={activeMapRecs}
               selectedSectorId={selectedSectorId}
               onSelectSector={onSelectSector}
-              heightClassName="h-[440px]"
+              heightClassName="h-[300px] sm:h-[380px] xl:h-[440px]"
             />
           </Panel>
 
@@ -123,33 +142,32 @@ export function NextBestViewPage({
             >
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left text-xs">
+                  <caption className="sr-only">Next-Best-View option comparison</caption>
                   <thead>
                     <tr className="border-b border-[#1B2538] font-mono text-[10px] text-slate-400">
-                      <th className="py-1.5 pr-2 font-medium">Sortie</th>
-                      <th className="py-1.5 px-2 font-medium">Sensor</th>
-                      <th className="py-1.5 px-2 text-right font-medium">ΔH Gain</th>
-                      <th className="py-1.5 px-2 text-right font-medium">Dur / Batt</th>
-                      <th className="py-1.5 pl-2 text-right font-medium">Score</th>
+                      <th scope="col" className="py-1.5 pr-2 font-medium">Sortie</th>
+                      <th scope="col" className="py-1.5 px-2 font-medium">Sensor</th>
+                      <th scope="col" className="py-1.5 px-2 text-right font-medium">ΔH Gain</th>
+                      <th scope="col" className="py-1.5 px-2 text-right font-medium">Dur / Batt</th>
+                      <th scope="col" className="py-1.5 pl-2 text-right font-medium">Score</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#161F31]">
-                    {sortedRecommendations
-                      .filter((r) => compareIds.includes(r.id))
-                      .map((r) => (
-                        <tr key={r.id}>
-                          <td className="py-2 pr-2 font-mono text-cyan-300">{r.id}</td>
-                          <td className="py-2 px-2">{formatModalityLabel(r.recommendedModality)}</td>
-                          <td className="py-2 px-2 text-right font-mono text-emerald-300">
-                            {formatPct(r.expectedInfoGain)}
-                          </td>
-                          <td className="py-2 px-2 text-right font-mono">
-                            {r.estimatedFlightMin}m / {r.batteryCostPct}%
-                          </td>
-                          <td className="py-2 pl-2 text-right font-mono font-semibold text-cyan-300">
-                            {scoreNbvEfficiency(r).toFixed(1)}
-                          </td>
-                        </tr>
-                      ))}
+                    {comparedEntries.map(({ rec: r, effScore }) => (
+                      <tr key={r.id}>
+                        <td className="py-2 pr-2 font-mono text-cyan-300">{r.id}</td>
+                        <td className="py-2 px-2">{formatModalityLabel(r.recommendedModality)}</td>
+                        <td className="py-2 px-2 text-right font-mono text-emerald-300">
+                          {formatPct(r.expectedInfoGain)}
+                        </td>
+                        <td className="py-2 px-2 text-right font-mono">
+                          {r.estimatedFlightMin}m / {r.batteryCostPct}%
+                        </td>
+                        <td className="py-2 pl-2 text-right font-mono font-semibold text-cyan-300">
+                          {effScore.toFixed(1)}
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
               </div>
@@ -157,12 +175,10 @@ export function NextBestViewPage({
           ) : null}
         </div>
 
-        <div className="space-y-3 xl:col-span-7">
-          {sortedRecommendations.map((rec) => {
-            const routeKm = computeRouteDistanceKm(rec.flightWaypoints);
-            const effScore = scoreNbvEfficiency(rec);
+        <section aria-label="Ranked reconnaissance recommendations" className="space-y-3 xl:col-span-7">
+          {sortedRecommendations.map(({ rec, effScore, routeKm, computedRank }) => {
             const isSelected = rec.sectorId === selectedSectorId;
-            const isCompared = compareIds.includes(rec.id);
+            const isCompared = compareIdSet.has(rec.id);
 
             return (
               <article
@@ -177,7 +193,7 @@ export function NextBestViewPage({
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-semibold text-cyan-300">
-                        Priority #{rec.priorityRank} · {rec.id}
+                        Priority #{computedRank} · {rec.id}
                       </span>
                       <StatusBadge label={rec.sectorCode} tone="neutral" />
                       <StatusBadge
@@ -208,38 +224,38 @@ export function NextBestViewPage({
 
                 {/* Why Ranked Explanation */}
                 <p className="mt-2 text-xs leading-relaxed text-slate-300">
-                  <strong className="text-slate-200">Why ranked #{rec.priorityRank}:</strong>{' '}
+                  <strong className="text-slate-200">Why ranked #{computedRank}:</strong>{' '}
                   {rec.rationale}
                 </p>
 
                 {/* Operational Flight Parameters Grid */}
-                <dl className="mt-3 grid grid-cols-2 gap-3 rounded border border-[#1B2538] bg-[#090E18] p-3 text-xs sm:grid-cols-3 lg:grid-cols-6">
+                <dl className="mt-3 grid grid-cols-2 gap-3 rounded border border-[#1B2538] bg-[#090E18] p-3 text-xs sm:grid-cols-3 2xl:grid-cols-6">
                   <div>
-                    <dt className="text-[10px] text-slate-500">Recommended UAV</dt>
+                    <dt className="text-[10px] text-slate-400">Recommended UAV</dt>
                     <dd className="mt-0.5 font-mono text-[11px] text-slate-200">
                       {recommendedUavForModality(rec.recommendedModality)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[10px] text-slate-500">Sensor Modality</dt>
+                    <dt className="text-[10px] text-slate-400">Sensor Modality</dt>
                     <dd className="mt-0.5 font-mono text-[11px] text-cyan-300">
                       {formatModalityLabel(rec.recommendedModality)}
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[10px] text-slate-500">Altitude / Angle</dt>
+                    <dt className="text-[10px] text-slate-400">Altitude / Angle</dt>
                     <dd className="mt-0.5 font-mono text-[11px] text-slate-200">
                       {rec.recommendedAltitudeM} m · {rec.recommendedAngleDeg}°
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[10px] text-slate-500">Duration / Battery</dt>
+                    <dt className="text-[10px] text-slate-400">Duration / Battery</dt>
                     <dd className="mt-0.5 font-mono text-[11px] text-slate-200">
                       {rec.estimatedFlightMin} min · {rec.batteryCostPct}%
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[10px] text-slate-500">Expected Unc. Drop</dt>
+                    <dt className="text-[10px] text-slate-400">Expected Unc. Drop</dt>
                     <dd className="mt-0.5 font-mono text-[11px]">
                       <span className="text-amber-300">{formatPct(rec.currentUncertainty)}</span>
                       {' → '}
@@ -249,7 +265,7 @@ export function NextBestViewPage({
                     </dd>
                   </div>
                   <div>
-                    <dt className="text-[10px] text-slate-500">Route / At Stake</dt>
+                    <dt className="text-[10px] text-slate-400">Route / At Stake</dt>
                     <dd className="mt-0.5 font-mono text-[11px] text-slate-200">
                       {routeKm.toFixed(1)} km · {formatNumber(rec.affectedPeopleAtStake)}
                     </dd>
@@ -258,7 +274,7 @@ export function NextBestViewPage({
 
                 {/* Operator Controls */}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-mono text-[10px] text-slate-500">
+                  <span className="font-mono text-[10px] text-slate-400">
                     Target {formatCoords(rec.targetCoords.lat, rec.targetCoords.lng)}
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
@@ -266,6 +282,7 @@ export function NextBestViewPage({
                       type="button"
                       onClick={() => toggleCompare(rec.id)}
                       aria-pressed={isCompared}
+                      title={`Compare ${rec.id} in comparison table`}
                       className={`rounded border px-2.5 py-1 text-[11px] ${
                         isCompared
                           ? 'border-cyan-500/50 bg-cyan-950/35 text-cyan-200'
@@ -278,6 +295,7 @@ export function NextBestViewPage({
                     <button
                       type="button"
                       onClick={() => onSelectSector(rec.sectorId)}
+                      aria-pressed={isSelected}
                       className="rounded border border-[#283650] bg-[#121A2A] px-2.5 py-1 text-[11px] text-slate-300 hover:border-cyan-500/50"
                     >
                       <Compass className="mr-1 inline h-3 w-3" aria-hidden="true" />
@@ -317,7 +335,7 @@ export function NextBestViewPage({
               </article>
             );
           })}
-        </div>
+        </section>
       </div>
     </div>
   );

@@ -110,7 +110,8 @@ export function App() {
         onSelectPage={state.setActivePage}
         mission={state.mission}
         integrationStatus={state.integrationStatus}
-        onRefreshIntegrations={() => void state.refreshIntegrations()}
+        isRefreshingIntegrations={state.isCheckingIntegrations}
+        onRefreshIntegrations={state.refreshIntegrations}
       >
         {renderActivePage()}
       </CommandShell>

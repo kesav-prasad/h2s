@@ -1,5 +1,7 @@
 import {
+  memo,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -156,20 +158,23 @@ export function ImageIntelligencePage({
   const [showOverlays, setShowOverlays] = useState(true);
   const [selectedObsIdx, setSelectedObsIdx] = useState<number | null>(null);
   const panOriginRef = useRef<{ x: number; y: number; panX: number; panY: number } | null>(null);
+  const livePanRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const transformWrapperRef = useRef<HTMLDivElement | null>(null);
 
   // Right Panel Intelligence Tabs & Expansion
   const [activeTab, setActiveTab] = useState<ResultTabId>('detections');
   const [expandedObsIndices, setExpandedObsIndices] = useState<Record<number, boolean>>({});
   const [promotedIds, setPromotedIds] = useState<Record<string, boolean>>({});
 
-  // Historical Archive Filter State
-  const [modalityFilter, setModalityFilter] = useState<'ALL' | SensorModality>('ALL');
-  const [selectedSampleObsId, setSelectedSampleObsId] = useState<string>(
-    observations[0]?.id ?? 'OBS-1041',
-  );
-
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
+  const intelligenceHeadingId = useId();
+  const tabButtonRefs = useRef<Record<ResultTabId, HTMLButtonElement | null>>({
+    detections: null,
+    damage: null,
+    uncertainty: null,
+    actions: null,
+  });
 
   const isRunning =
     analysisStage === 'preparing' ||
@@ -202,15 +207,23 @@ export function ImageIntelligencePage({
     [sectors, uploadSectorCode],
   );
 
+  const analysisSector = useMemo(
+    () =>
+      activeAnalysis
+        ? (sectors.find((s) => s.code === activeAnalysis.sectorCode) ?? targetSector)
+        : targetSector,
+    [activeAnalysis, sectors, targetSector],
+  );
+
   const uncertaintySummary = useMemo(
     () => (activeAnalysis ? assessGeminiAnalysisUncertainty(activeAnalysis) : null),
     [activeAnalysis],
   );
 
   const rankedNbvTargets = useMemo(() => {
-    if (!activeAnalysis || !targetSector) return [];
-    return rankInvestigationTargetsDeterministically(activeAnalysis, targetSector);
-  }, [activeAnalysis, targetSector]);
+    if (!activeAnalysis || !analysisSector) return [];
+    return rankInvestigationTargetsDeterministically(activeAnalysis, analysisSector);
+  }, [activeAnalysis, analysisSector]);
 
   const damageObservations = useMemo(() => {
     if (!activeAnalysis) return [];
@@ -222,6 +235,7 @@ export function ImageIntelligencePage({
   }, [activeAnalysis]);
 
   function resetViewerTransform() {
+    livePanRef.current = { x: 0, y: 0 };
     setZoom(1);
     setPan({ x: 0, y: 0 });
   }
@@ -248,7 +262,9 @@ export function ImageIntelligencePage({
   }
 
   function handleFileInputChange(e: ChangeEvent<HTMLInputElement>) {
-    handleSelectedFile(e.target.files?.[0]);
+    const selected = e.target.files?.[0];
+    e.target.value = '';
+    handleSelectedFile(selected);
   }
 
   function handleDrop(e: DragEvent<HTMLDivElement>) {
@@ -288,11 +304,18 @@ export function ImageIntelligencePage({
       operatorNotes: operatorNotes.trim() || undefined,
       imageSelectionMs: selectionMs,
       signal: controller.signal,
-      onStageChange: (stage) => setAnalysisStage(stage),
+      onStageChange: (stage) => {
+        if (abortControllerRef.current === controller && !controller.signal.aborted) {
+          setAnalysisStage(stage);
+        }
+      },
     });
 
-    if (abortControllerRef.current === controller) {
+    const isCurrentRequest = abortControllerRef.current === controller;
+    if (isCurrentRequest) {
       abortControllerRef.current = null;
+    } else if (controller.signal.aborted) {
+      return;
     }
 
     if (!response.ok) {
@@ -333,6 +356,7 @@ export function ImageIntelligencePage({
   function handlePointerDown(e: PointerEvent<HTMLDivElement>) {
     if (zoom <= 1) return;
     setIsPanning(true);
+    livePanRef.current = pan;
     panOriginRef.current = { x: e.clientX, y: e.clientY, panX: pan.x, panY: pan.y };
   }
 
@@ -340,43 +364,76 @@ export function ImageIntelligencePage({
     if (!isPanning || !panOriginRef.current) return;
     const dx = e.clientX - panOriginRef.current.x;
     const dy = e.clientY - panOriginRef.current.y;
-    setPan({ x: panOriginRef.current.panX + dx, y: panOriginRef.current.panY + dy });
+    const nextPan = { x: panOriginRef.current.panX + dx, y: panOriginRef.current.panY + dy };
+    livePanRef.current = nextPan;
+    if (transformWrapperRef.current) {
+      transformWrapperRef.current.style.transform = `translate(${nextPan.x}px, ${nextPan.y}px) scale(${zoom})`;
+    }
   }
 
   function handlePointerUp() {
+    if (!isPanning) return;
     setIsPanning(false);
     panOriginRef.current = null;
+    const nextPan = livePanRef.current;
+    if (nextPan.x !== pan.x || nextPan.y !== pan.y) {
+      setPan(nextPan);
+    }
+  }
+
+  function handleViewerKeyDown(e: KeyboardEvent<HTMLDivElement>) {
+    if (!previewUrl) return;
+    const panStep = 24;
+    if (e.key === '+' || e.key === '=') {
+      e.preventDefault();
+      setZoom((z) => Math.min(4, Math.round((z + 0.5) * 10) / 10));
+    } else if (e.key === '-') {
+      e.preventDefault();
+      setZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10));
+    } else if (e.key === '0') {
+      e.preventDefault();
+      resetViewerTransform();
+    } else if (zoom > 1) {
+      if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        setPan((p) => ({ ...p, y: p.y + panStep }));
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        setPan((p) => ({ ...p, y: p.y - panStep }));
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        setPan((p) => ({ ...p, x: p.x + panStep }));
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        setPan((p) => ({ ...p, x: p.x - panStep }));
+      }
+    }
+  }
+
+  function focusAndSelectTab(tabId: ResultTabId) {
+    setActiveTab(tabId);
+    tabButtonRefs.current[tabId]?.focus();
   }
 
   function handleTabKeyDown(e: KeyboardEvent<HTMLButtonElement>, currentIdx: number) {
     if (e.key === 'ArrowRight') {
       e.preventDefault();
       const next = RESULT_TABS[(currentIdx + 1) % RESULT_TABS.length];
-      if (next) setActiveTab(next.id);
+      if (next) focusAndSelectTab(next.id);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       const prev = RESULT_TABS[(currentIdx - 1 + RESULT_TABS.length) % RESULT_TABS.length];
-      if (prev) setActiveTab(prev.id);
+      if (prev) focusAndSelectTab(prev.id);
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      const first = RESULT_TABS[0];
+      if (first) focusAndSelectTab(first.id);
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      const last = RESULT_TABS[RESULT_TABS.length - 1];
+      if (last) focusAndSelectTab(last.id);
     }
   }
-
-  const filteredObservations = useMemo(
-    () =>
-      observations.filter((obs) =>
-        modalityFilter === 'ALL' ? true : obs.modality === modalityFilter,
-      ),
-    [observations, modalityFilter],
-  );
-
-  const activeSampleObs =
-    filteredObservations.find((o) => o.id === selectedSampleObsId) ??
-    filteredObservations[0] ??
-    observations[0];
-
-  const activeSampleDetections = useMemo(
-    () => detections.filter((d) => d.observationId === activeSampleObs?.id),
-    [detections, activeSampleObs],
-  );
 
   const statusTone: 'neutral' | 'cyan' | 'amber' | 'red' | 'emerald' =
     analysisStage === 'error'
@@ -394,25 +451,27 @@ export function ImageIntelligencePage({
       <PageHeader
         stageTag="02 · EVIDENCE — WHAT HAVE WE DETECTED?"
         title="Image Intelligence"
-        description="Inspect aerial disaster imagery for damage, stranded vehicles, flood barriers, and ambiguous regions."
+        description="Analyze aerial disaster imagery with Gemini Vision to extract grounded detections, surface visibility blind spots, and rank Next-Best-View follow-up passes."
         context={
           <span className="font-mono text-xs text-slate-400">
             Sector {uploadSectorCode} · {formatModalityLabel(uploadModality)}
           </span>
         }
         actions={
-          <div className="flex items-center gap-2">
-            <StatusBadge label={STAGE_LABELS[analysisStage]} tone={statusTone} />
+          <div className="flex flex-wrap items-center gap-2">
+            <span aria-live="polite" aria-atomic="true">
+              <StatusBadge label={STAGE_LABELS[analysisStage]} tone={statusTone} />
+            </span>
             {activeAnalysis?.cacheHit ? <StatusBadge label="Cached Result" tone="cyan" /> : null}
           </div>
         }
       />
 
       {/* 3-PANEL PROFESSIONAL IMAGERY WORKSPACE */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         {/* LEFT PANEL — INGESTION */}
-        <div className="lg:col-span-3">
-          <Panel title="Ingestion" subtitle="Upload frame & capture metadata">
+        <div className="xl:col-span-3">
+          <Panel title="Ingestion" subtitle="Upload aerial frame; coordinates stay grounded to sector">
             <div className="space-y-3.5 text-xs">
               <div
                 onDragOver={(e) => {
@@ -429,11 +488,14 @@ export function ImageIntelligencePage({
               >
                 <Upload className="mx-auto h-4 w-4 text-cyan-400" aria-hidden="true" />
                 <p className="mt-1.5 font-medium text-slate-200">Drop aerial image or browse</p>
-                <p className="mt-0.5 text-[11px] text-slate-500">JPEG, PNG, WebP · ≤10 MB</p>
+                <p id="upload-format-hint" className="mt-0.5 text-[11px] text-slate-400">
+                  JPEG, PNG, WebP · ≤10 MB
+                </p>
                 <input
                   ref={fileInputRef}
                   id="disaster-image-upload"
                   type="file"
+                  tabIndex={-1}
                   accept={CLIENT_ALLOWED_IMAGE_TYPES.join(',')}
                   onChange={handleFileInputChange}
                   aria-label="Upload aerial disaster image"
@@ -442,6 +504,7 @@ export function ImageIntelligencePage({
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
+                  aria-describedby="upload-format-hint"
                   className="mt-2.5 rounded border border-[#283650] bg-[#121A2A] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-400/60"
                 >
                   Select Image File
@@ -471,9 +534,10 @@ export function ImageIntelligencePage({
                 </div>
               ) : null}
 
-              <label className="block">
+              <label htmlFor="upload-sector-select" className="block">
                 <span className="block font-medium text-slate-300">Target Sector</span>
                 <select
+                  id="upload-sector-select"
                   value={uploadSectorCode}
                   onChange={(e) => setUploadSectorCode(e.target.value)}
                   className="mt-1 w-full rounded border border-[#283650] bg-[#090E18] px-2.5 py-1.5 text-xs text-slate-200 focus-visible:outline-2 focus-visible:outline-cyan-400"
@@ -486,9 +550,10 @@ export function ImageIntelligencePage({
                 </select>
               </label>
 
-              <label className="block">
+              <label htmlFor="upload-modality-select" className="block">
                 <span className="block font-medium text-slate-300">Capture Modality</span>
                 <select
+                  id="upload-modality-select"
                   value={uploadModality}
                   onChange={(e) => setUploadModality(e.target.value as SensorModality)}
                   className="mt-1 w-full rounded border border-[#283650] bg-[#090E18] px-2.5 py-1.5 text-xs text-slate-200 focus-visible:outline-2 focus-visible:outline-cyan-400"
@@ -501,14 +566,15 @@ export function ImageIntelligencePage({
                 </select>
               </label>
 
-              <label className="block">
+              <label htmlFor="operator-notes-input" className="block">
                 <span className="block font-medium text-slate-300">Operator Notes</span>
                 <input
+                  id="operator-notes-input"
                   type="text"
                   value={operatorNotes}
                   onChange={(e) => setOperatorNotes(e.target.value)}
                   placeholder="Optional focus cue..."
-                  className="mt-1 w-full rounded border border-[#283650] bg-[#090E18] px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500 focus-visible:outline-2 focus-visible:outline-cyan-400"
+                  className="mt-1 w-full rounded border border-[#283650] bg-[#090E18] px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-400 focus-visible:outline-2 focus-visible:outline-cyan-400"
                 />
               </label>
 
@@ -573,7 +639,7 @@ export function ImageIntelligencePage({
         </div>
 
         {/* CENTRE — IMAGE VIEWER (auto-fit aspect-preserving container + clickable boxes) */}
-        <div className="lg:col-span-5">
+        <div className="xl:col-span-5">
           <Panel
             title="Image Viewer"
             subtitle={
@@ -592,7 +658,11 @@ export function ImageIntelligencePage({
                 >
                   <ZoomOut className="h-3.5 w-3.5" aria-hidden="true" />
                 </button>
-                <span className="min-w-[40px] text-center font-mono text-[11px] text-slate-300">
+                <span
+                  aria-live="polite"
+                  aria-label={`Zoom level ${Math.round(zoom * 100)}%`}
+                  className="min-w-[40px] text-center font-mono text-[11px] text-slate-300"
+                >
                   {Math.round(zoom * 100)}%
                 </span>
                 <button
@@ -627,7 +697,7 @@ export function ImageIntelligencePage({
                       </>
                     ) : (
                       <>
-                        <EyeOff className="h-3 w-3 text-slate-500" aria-hidden="true" />
+                        <EyeOff className="h-3 w-3 text-slate-400" aria-hidden="true" />
                         Hidden
                       </>
                     )}
@@ -639,16 +709,23 @@ export function ImageIntelligencePage({
             {previewUrl ? (
               <div className="space-y-2">
                 <div
+                  tabIndex={0}
+                  role="region"
+                  aria-label="Aerial image inspection viewport. Use plus and minus keys to zoom, zero to reset, and arrow keys to pan when zoomed."
+                  onKeyDown={handleViewerKeyDown}
                   onPointerDown={handlePointerDown}
                   onPointerMove={handlePointerMove}
                   onPointerUp={handlePointerUp}
                   onPointerLeave={handlePointerUp}
-                  className={`relative flex min-h-[340px] max-h-[520px] items-center justify-center overflow-hidden rounded border border-[#1B2538] bg-[#070B12] ${
+                  className={`relative flex min-h-[240px] max-h-[520px] items-center justify-center overflow-hidden rounded border border-[#1B2538] bg-[#070B12] focus-visible:outline-2 focus-visible:outline-cyan-400 sm:min-h-[340px] ${
                     zoom > 1 ? (isPanning ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
                   }`}
                 >
                   <div
-                    className="relative flex w-full items-center justify-center select-none transition-transform duration-75"
+                    ref={transformWrapperRef}
+                    className={`relative flex w-full items-center justify-center select-none ${
+                      isPanning ? '' : 'transition-transform duration-75'
+                    }`}
                     style={{
                       transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
                       transformOrigin: 'center center',
@@ -657,7 +734,11 @@ export function ImageIntelligencePage({
                     <div className="relative inline-block">
                       <img
                         src={previewUrl}
-                        alt={uploadFile?.name || 'Uploaded aerial disaster frame'}
+                        alt={
+                          uploadFile
+                            ? `Uploaded ${formatModalityLabel(uploadModality)} aerial disaster image for sector ${uploadSectorCode}: ${uploadFile.name}`
+                            : 'Uploaded aerial disaster frame'
+                        }
                         draggable={false}
                         onLoad={(e) => {
                           const target = e.currentTarget;
@@ -674,6 +755,7 @@ export function ImageIntelligencePage({
                         <svg
                           viewBox="0 0 1000 1000"
                           preserveAspectRatio="none"
+                          role="group"
                           className="absolute inset-0 h-full w-full"
                           aria-label="Gemini normalized bounding box overlay"
                         >
@@ -683,10 +765,21 @@ export function ImageIntelligencePage({
                             return (
                               <g
                                 key={`${obs.object_class}-${idx}`}
-                                className="cursor-pointer"
+                                role="button"
+                                tabIndex={0}
+                                aria-pressed={isSelected}
+                                aria-label={`Detection #${idx + 1}: ${obs.object_class}, ${obs.severity} severity, ${formatPct(obs.confidence)} confidence`}
+                                className="cursor-pointer focus-visible:outline-2 focus-visible:outline-cyan-400"
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   handleSelectDetection(idx);
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    handleSelectDetection(idx);
+                                  }
                                 }}
                               >
                                 <rect
@@ -737,15 +830,17 @@ export function ImageIntelligencePage({
                       : 'Decoding dimensions...'}
                   </span>
                   <span>
-                    {zoom > 1 ? 'Drag image to pan' : 'Click bounding box or zoom to inspect'}
+                    {zoom > 1
+                      ? 'Drag or use arrow keys to pan'
+                      : 'Click bounding box or zoom to inspect'}
                   </span>
                 </div>
               </div>
             ) : (
-              <div className="flex h-[380px] flex-col items-center justify-center rounded border border-[#1B2538] bg-[#090E18] p-6 text-center">
-                <Camera className="h-7 w-7 text-slate-600" aria-hidden="true" />
+              <div className="flex h-[280px] flex-col items-center justify-center rounded border border-[#1B2538] bg-[#090E18] p-6 text-center sm:h-[380px]">
+                <Camera className="h-7 w-7 text-slate-400" aria-hidden="true" />
                 <p className="mt-2.5 text-sm font-medium text-slate-300">No aerial frame loaded</p>
-                <p className="mt-1 max-w-xs text-xs text-slate-500">
+                <p className="mt-1 max-w-xs text-xs text-slate-400">
                   Upload a JPEG, PNG, or WebP aerial image on the left to inspect bounding boxes and
                   uncertainty findings.
                 </p>
@@ -755,23 +850,32 @@ export function ImageIntelligencePage({
         </div>
 
         {/* RIGHT PANEL — INTELLIGENCE (4 Organized Sections) */}
-        <div className="lg:col-span-4">
+        <div className="xl:col-span-4">
           <section
-            aria-label="Intelligence analysis results"
+            aria-labelledby={intelligenceHeadingId}
             className="flex h-full flex-col rounded-md border border-[#1B2538] bg-[#0D131F]"
           >
             <header className="border-b border-[#1B2538] px-4 pt-3">
               <div className="flex items-center justify-between gap-2 pb-2">
-                <h2 className="text-sm font-medium text-slate-100">Intelligence</h2>
+                <h2 id={intelligenceHeadingId} className="text-sm font-medium text-slate-100">
+                  Intelligence
+                </h2>
                 {activeAnalysis ? <ProvenanceTag provenance="gemini_live" /> : null}
               </div>
 
-              <div role="tablist" aria-label="Analysis result views" className="flex flex-wrap gap-1">
+              <div
+                role="tablist"
+                aria-label="Analysis result views"
+                className="flex flex-nowrap gap-1 overflow-x-auto py-0.5"
+              >
                 {RESULT_TABS.map((tab, idx) => {
                   const isSelected = activeTab === tab.id;
                   return (
                     <button
                       key={tab.id}
+                      ref={(el) => {
+                        tabButtonRefs.current[tab.id] = el;
+                      }}
                       id={`tab-${tab.id}`}
                       role="tab"
                       type="button"
@@ -780,7 +884,7 @@ export function ImageIntelligencePage({
                       tabIndex={isSelected ? 0 : -1}
                       onClick={() => setActiveTab(tab.id)}
                       onKeyDown={(e) => handleTabKeyDown(e, idx)}
-                      className={`border-b-2 px-2.5 py-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-cyan-400 ${
+                      className={`shrink-0 whitespace-nowrap border-b-2 px-2 py-2 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-cyan-400 ${
                         isSelected
                           ? 'border-b-cyan-400 text-slate-50'
                           : 'border-b-transparent text-slate-400 hover:text-slate-200'
@@ -811,6 +915,7 @@ export function ImageIntelligencePage({
                       id="panel-detections"
                       role="tabpanel"
                       aria-labelledby="tab-detections"
+                      tabIndex={0}
                       className="space-y-2.5"
                     >
                       {activeAnalysis.analysis.observations.length === 0 ? (
@@ -822,10 +927,13 @@ export function ImageIntelligencePage({
                           const isSelected = selectedObsIdx === idx;
                           const isExpanded = Boolean(expandedObsIndices[idx]) || isSelected;
                           return (
-                            <div
+                            <button
                               key={`${obs.object_class}-${idx}`}
+                              type="button"
                               onClick={() => handleSelectDetection(idx)}
-                              className={`cursor-pointer rounded border p-3 transition-colors ${
+                              aria-expanded={isExpanded}
+                              aria-pressed={isSelected}
+                              className={`w-full cursor-pointer rounded border p-3 text-left transition-colors ${
                                 isSelected
                                   ? 'border-cyan-400/70 bg-[#121A2A]'
                                   : 'border-[#1B2538] bg-[#090E18] hover:border-[#283650]'
@@ -849,7 +957,7 @@ export function ImageIntelligencePage({
                                 </div>
                               </div>
 
-                              <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-slate-400">
+                              <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[10px] text-slate-400">
                                 <span>
                                   Box [{obs.bounding_box.x}, {obs.bounding_box.y},{' '}
                                   {obs.bounding_box.width}×{obs.bounding_box.height}]
@@ -870,7 +978,7 @@ export function ImageIntelligencePage({
                                   {obs.description}
                                 </p>
                               ) : null}
-                            </div>
+                            </button>
                           );
                         })
                       )}
@@ -883,6 +991,7 @@ export function ImageIntelligencePage({
                       id="panel-damage"
                       role="tabpanel"
                       aria-labelledby="tab-damage"
+                      tabIndex={0}
                       className="space-y-3"
                     >
                       <div className="rounded border border-[#1B2538] bg-[#090E18] p-3">
@@ -949,6 +1058,7 @@ export function ImageIntelligencePage({
                       id="panel-uncertainty"
                       role="tabpanel"
                       aria-labelledby="tab-uncertainty"
+                      tabIndex={0}
                       className="space-y-3"
                     >
                       <div className="grid grid-cols-2 gap-2">
@@ -1014,6 +1124,7 @@ export function ImageIntelligencePage({
                       id="panel-actions"
                       role="tabpanel"
                       aria-labelledby="tab-actions"
+                      tabIndex={0}
                       className="space-y-3"
                     >
                       <div className="flex items-center justify-between">
@@ -1099,7 +1210,7 @@ export function ImageIntelligencePage({
           open={import.meta.env.DEV}
           className="rounded-md border border-[#1B2538] bg-[#0D131F] px-4 py-3 text-xs"
         >
-          <summary className="cursor-pointer font-mono text-[11px] text-slate-300 hover:text-cyan-300">
+          <summary className="cursor-pointer rounded font-mono text-[11px] text-slate-300 hover:text-cyan-300 focus-visible:outline-2 focus-visible:outline-cyan-400">
             Performance Report · End-to-End {perfReport.totalEndToEndMs.toFixed(1)} ms
             {perfReport.cacheHit ? ` (${perfReport.cacheLayer} cache hit)` : ''} · Payload{' '}
             {(perfReport.originalBytes / 1024).toFixed(0)} KB →{' '}
@@ -1107,31 +1218,31 @@ export function ImageIntelligencePage({
           </summary>
           <div className="mt-3 grid grid-cols-2 gap-2 font-mono text-[11px] sm:grid-cols-4 lg:grid-cols-7">
             <div className="rounded border border-[#1B2538] bg-[#090E18] p-2">
-              <div className="text-[10px] text-slate-500">Selection</div>
+              <div className="text-[10px] text-slate-400">Selection</div>
               <div>{perfReport.imageSelectionMs} ms</div>
             </div>
             <div className="rounded border border-[#1B2538] bg-[#090E18] p-2">
-              <div className="text-[10px] text-slate-500">Preprocess</div>
+              <div className="text-[10px] text-slate-400">Preprocess</div>
               <div>{perfReport.preprocessingMs} ms</div>
             </div>
             <div className="rounded border border-[#1B2538] bg-[#090E18] p-2">
-              <div className="text-[10px] text-slate-500">Upload & Net</div>
+              <div className="text-[10px] text-slate-400">Upload & Net</div>
               <div>{perfReport.uploadAndNetworkMs} ms</div>
             </div>
             <div className="rounded border border-[#1B2538] bg-[#090E18] p-2">
-              <div className="text-[10px] text-slate-500">Validation</div>
+              <div className="text-[10px] text-slate-400">Validation</div>
               <div>{perfReport.validationMs} ms</div>
             </div>
             <div className="rounded border border-[#1B2538] bg-[#090E18] p-2">
-              <div className="text-[10px] text-slate-500">Gemini API</div>
+              <div className="text-[10px] text-slate-400">Gemini API</div>
               <div className="text-cyan-300">{perfReport.geminiApiMs} ms</div>
             </div>
             <div className="rounded border border-[#1B2538] bg-[#090E18] p-2">
-              <div className="text-[10px] text-slate-500">JSON Parse</div>
+              <div className="text-[10px] text-slate-400">JSON Parse</div>
               <div>{perfReport.jsonParseValidationMs} ms</div>
             </div>
             <div className="rounded border border-[#1B2538] bg-[#090E18] p-2">
-              <div className="text-[10px] text-slate-500">UI Render</div>
+              <div className="text-[10px] text-slate-400">UI Render</div>
               <div>{perfReport.frontendRenderMs} ms</div>
             </div>
           </div>
@@ -1139,31 +1250,90 @@ export function ImageIntelligencePage({
       ) : null}
 
       {/* Progressive Disclosure: Stored Mission Observation Passes */}
-      <details className="rounded-md border border-[#1B2538] bg-[#0D131F]">
-        <summary className="flex cursor-pointer items-center justify-between px-4 py-3 text-xs font-medium text-slate-300 hover:bg-[#121A2A]/50">
-          <span>Stored Observation Passes ({filteredObservations.length})</span>
-          <span className="font-mono text-[11px] text-slate-400">
-            <ChevronRight className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
-            Expand archive
-          </span>
-        </summary>
-        <div className="border-t border-[#1B2538] p-4">
-          <div className="mb-3 flex justify-end">
-            <select
-              value={modalityFilter}
-              onChange={(e) => setModalityFilter(e.target.value as 'ALL' | SensorModality)}
-              aria-label="Filter archive by modality"
-              className="rounded border border-[#283650] bg-[#090E18] px-2.5 py-1 text-xs text-slate-200"
-            >
-              <option value="ALL">All Modalities</option>
-              <option value="EO_OPTICAL">EO Optical</option>
-              <option value="THERMAL_IR">Thermal IR</option>
-              <option value="SAR_RADAR">SAR Radar</option>
-              <option value="OBLIQUE_UAV">Oblique UAV</option>
-              <option value="LIDAR">LiDAR</option>
-            </select>
-          </div>
+      <StoredObservationArchive observations={observations} detections={detections} />
+    </div>
+  );
+}
 
+const StoredObservationArchive = memo(function StoredObservationArchive({
+  observations,
+  detections,
+}: {
+  observations: AerialObservation[];
+  detections: DetectionRecord[];
+}) {
+  const [modalityFilter, setModalityFilter] = useState<'ALL' | SensorModality>('ALL');
+  const [selectedSampleObsId, setSelectedSampleObsId] = useState<string>(
+    observations[0]?.id ?? 'OBS-1041',
+  );
+
+  const filteredObservations = useMemo(
+    () =>
+      observations.filter((obs) =>
+        modalityFilter === 'ALL' ? true : obs.modality === modalityFilter,
+      ),
+    [observations, modalityFilter],
+  );
+
+  const detectionsByObsId = useMemo(() => {
+    const map = new Map<string, DetectionRecord[]>();
+    for (const det of detections) {
+      const list = map.get(det.observationId);
+      if (list) list.push(det);
+      else map.set(det.observationId, [det]);
+    }
+    return map;
+  }, [detections]);
+
+  const activeSampleObs =
+    filteredObservations.find((o) => o.id === selectedSampleObsId) ??
+    filteredObservations[0] ??
+    null;
+
+  const activeSampleDetections = activeSampleObs
+    ? (detectionsByObsId.get(activeSampleObs.id) ?? [])
+    : [];
+
+  return (
+    <details className="group rounded-md border border-[#1B2538] bg-[#0D131F]">
+      <summary className="flex cursor-pointer flex-wrap items-center justify-between gap-2 rounded px-4 py-3 text-xs font-medium text-slate-300 hover:bg-[#121A2A]/50 focus-visible:outline-2 focus-visible:outline-cyan-400">
+        <span>Stored Observation Passes ({filteredObservations.length})</span>
+        <span className="font-mono text-[11px] text-slate-400">
+          <ChevronRight
+            className="mr-1 inline h-3.5 w-3.5 transition-transform group-open:rotate-90"
+            aria-hidden="true"
+          />
+          Expand archive
+        </span>
+      </summary>
+      <div className="border-t border-[#1B2538] p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-end gap-2">
+          <label htmlFor="archive-modality-filter" className="sr-only">
+            Filter archive by modality
+          </label>
+          <select
+            id="archive-modality-filter"
+            value={modalityFilter}
+            onChange={(e) => setModalityFilter(e.target.value as 'ALL' | SensorModality)}
+            className="rounded border border-[#283650] bg-[#090E18] px-2.5 py-1 text-xs text-slate-200 focus-visible:outline-2 focus-visible:outline-cyan-400"
+          >
+            <option value="ALL">All Modalities</option>
+            <option value="EO_OPTICAL">EO Optical</option>
+            <option value="THERMAL_IR">Thermal IR</option>
+            <option value="SAR_RADAR">SAR Radar</option>
+            <option value="OBLIQUE_UAV">Oblique UAV</option>
+            <option value="LIDAR">LiDAR</option>
+          </select>
+        </div>
+        <div aria-live="polite" className="sr-only">
+          Showing {filteredObservations.length} stored observation passes.
+        </div>
+
+        {filteredObservations.length === 0 ? (
+          <p className="text-xs text-slate-400">
+            No stored observation passes match the selected modality filter.
+          </p>
+        ) : (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
             <ul className="space-y-2 lg:col-span-5">
               {filteredObservations.map((obs) => {
@@ -1173,6 +1343,7 @@ export function ImageIntelligencePage({
                     <button
                       type="button"
                       onClick={() => setSelectedSampleObsId(obs.id)}
+                      aria-pressed={isActive}
                       className={`w-full rounded border p-2.5 text-left text-xs ${
                         isActive
                           ? 'border-cyan-400/60 bg-[#121A2A]'
@@ -1186,7 +1357,7 @@ export function ImageIntelligencePage({
                         <ProvenanceTag provenance={obs.provenance} />
                       </div>
                       <p className="mt-1 text-slate-300">{obs.summary}</p>
-                      <div className="mt-1 font-mono text-[10px] text-slate-500">
+                      <div className="mt-1 font-mono text-[10px] text-slate-400">
                         {formatUtcDateTime(obs.capturedAtIso)} · {formatModalityLabel(obs.modality)}
                       </div>
                     </button>
@@ -1202,40 +1373,42 @@ export function ImageIntelligencePage({
                     No discrete bounding-box detections stored for {activeSampleObs.id}.
                   </p>
                 ) : (
-                  activeSampleDetections.map((det) => (
-                    <div
-                      key={det.id}
-                      className="rounded border border-[#1B2538] bg-[#090E18] p-3 text-xs"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-100">
-                          {det.id} · {det.label}
-                        </span>
-                        <StatusBadge
-                          label={det.verificationState}
-                          tone={
-                            det.verificationState === 'confirmed' ||
-                            det.verificationState === 'cleared'
-                              ? 'emerald'
-                              : 'amber'
-                          }
-                        />
-                      </div>
-                      <p className="mt-1 text-slate-400">{det.rationale}</p>
-                      <div className="mt-2 flex flex-wrap gap-4 font-mono text-[11px] text-slate-300">
-                        <span>Conf: {formatPct(det.confidence)}</span>
-                        <span>Unc: {formatPct(det.epistemicUncertainty)}</span>
-                        <span>Driver: {formatUncertaintyDriver(det.uncertaintyDriver)}</span>
-                        <span>Affected est.: {formatNumber(det.potentiallyAffected)}</span>
-                      </div>
-                    </div>
-                  ))
+                  <ul className="space-y-2">
+                    {activeSampleDetections.map((det) => (
+                      <li
+                        key={det.id}
+                        className="rounded border border-[#1B2538] bg-[#090E18] p-3 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="font-medium text-slate-100">
+                            {det.id} · {det.label}
+                          </span>
+                          <StatusBadge
+                            label={det.verificationState}
+                            tone={
+                              det.verificationState === 'confirmed' ||
+                              det.verificationState === 'cleared'
+                                ? 'emerald'
+                                : 'amber'
+                            }
+                          />
+                        </div>
+                        <p className="mt-1 text-slate-400">{det.rationale}</p>
+                        <div className="mt-2 flex flex-wrap gap-4 font-mono text-[11px] text-slate-300">
+                          <span>Conf: {formatPct(det.confidence)}</span>
+                          <span>Unc: {formatPct(det.epistemicUncertainty)}</span>
+                          <span>Driver: {formatUncertaintyDriver(det.uncertaintyDriver)}</span>
+                          <span>Affected est.: {formatNumber(det.potentiallyAffected)}</span>
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
                 )
               ) : null}
             </div>
           </div>
-        </div>
-      </details>
-    </div>
+        )}
+      </div>
+    </details>
   );
-}
+});

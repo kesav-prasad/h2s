@@ -61,17 +61,43 @@ export function MissionControlPage({
   onInspectSector,
 }: MissionControlPageProps) {
   const rankedSectors = useMemo(() => rankSectorsByInvestigationNeed(sectors), [sectors]);
-  const selectedSector = sectors.find((s) => s.id === selectedSectorId) ?? rankedSectors[0];
-  const immediatePriorities = rankedSectors.slice(0, 4);
+  const selectedSector = useMemo(
+    () => sectors.find((s) => s.id === selectedSectorId) ?? rankedSectors[0],
+    [sectors, selectedSectorId, rankedSectors],
+  );
+
+  const nbvBySectorId = useMemo(() => {
+    const map = new Map<string, NextBestViewRecommendation>();
+    for (const r of nbvRecommendations) {
+      if (!map.has(r.sectorId)) map.set(r.sectorId, r);
+    }
+    return map;
+  }, [nbvRecommendations]);
+
+  const topDetectionBySectorId = useMemo(() => {
+    const map = new Map<string, DetectionRecord>();
+    for (const d of detections) {
+      if (!map.has(d.sectorId)) map.set(d.sectorId, d);
+    }
+    return map;
+  }, [detections]);
+
+  const immediatePriorities = useMemo(
+    () =>
+      rankedSectors.slice(0, 4).map((zone) => ({
+        zone,
+        risk: computeSectorRiskIndex(zone),
+        zoneRec: nbvBySectorId.get(zone.id),
+        topDet: topDetectionBySectorId.get(zone.id),
+      })),
+    [rankedSectors, nbvBySectorId, topDetectionBySectorId],
+  );
 
   const selectedSectorDetections = useMemo(
     () => detections.filter((d) => d.sectorId === selectedSector?.id),
     [detections, selectedSector],
   );
-  const selectedSectorNbv = useMemo(
-    () => nbvRecommendations.find((r) => r.sectorId === selectedSector?.id),
-    [nbvRecommendations, selectedSector],
-  );
+  const selectedSectorNbv = selectedSector ? nbvBySectorId.get(selectedSector.id) : undefined;
 
   return (
     <div className="space-y-5">
@@ -79,7 +105,7 @@ export function MissionControlPage({
       <PageHeader
         stageTag="01 · SITUATION — WHAT IS HAPPENING?"
         title="Mission Control"
-        description={`${mission.eventType} · ${mission.region}`}
+        description={`${mission.eventType} · ${mission.region} — Ranks sectors by epistemic uncertainty and hazard severity to guide targeted aerial reconnaissance before rescue dispatch.`}
         context={
           <div className="flex flex-wrap items-center gap-2 font-mono text-xs">
             <StatusBadge
@@ -117,40 +143,40 @@ export function MissionControlPage({
       {/* B. Critical Situation Summary — single calm unified strip (no excessive KPI card clutter) */}
       <section
         aria-label="Critical situation summary"
-        className="grid grid-cols-2 divide-y divide-[#1B2538] rounded-md border border-[#1B2538] bg-[#0D131F] sm:grid-cols-5 sm:divide-x sm:divide-y-0"
+        className="grid grid-cols-2 gap-px overflow-hidden rounded-md border border-[#1B2538] bg-[#1B2538] sm:grid-cols-5"
       >
-        <div className="px-4 py-3">
+        <div className="bg-[#0D131F] px-4 py-3">
           <div className="text-[11px] text-slate-400">Disaster Severity</div>
           <div className="mt-1 font-mono text-lg font-semibold text-red-400">
-            {mission.severityIndex.toFixed(1)} <span className="text-xs text-slate-500">/ 10</span>
+            {mission.severityIndex.toFixed(1)} <span className="text-xs text-slate-400">/ 10</span>
           </div>
         </div>
-        <div className="px-4 py-3">
+        <div className="bg-[#0D131F] px-4 py-3">
           <div className="text-[11px] text-slate-400">Critical Investigation Zones</div>
           <div className="mt-1 font-mono text-lg font-semibold text-amber-300">
             {metrics.criticalInvestigationZonesCount}{' '}
-            <span className="text-xs font-normal text-slate-500">of {sectors.length}</span>
+            <span className="text-xs font-normal text-slate-400">of {sectors.length}</span>
           </div>
         </div>
-        <div className="px-4 py-3">
+        <div className="bg-[#0D131F] px-4 py-3">
           <div className="text-[11px] text-slate-400">Potentially Affected</div>
           <div className="mt-1 font-mono text-lg font-semibold text-slate-100">
             {formatNumber(metrics.potentiallyAffectedPeople)}
           </div>
         </div>
-        <div className="px-4 py-3">
+        <div className="bg-[#0D131F] px-4 py-3">
           <div className="text-[11px] text-slate-400">Uncertain Detections</div>
           <div className="mt-1 font-mono text-lg font-semibold text-amber-300">
             {metrics.uncertainDetectionsCount} / {metrics.totalDetectionsCount}
           </div>
         </div>
-        <div className="col-span-2 px-4 py-3 sm:col-span-1">
+        <div className="col-span-2 bg-[#0D131F] px-4 py-3 sm:col-span-1">
           <div className="text-[11px] text-slate-400">Verified Rescue Targets</div>
-          <div className="mt-1 flex items-baseline justify-between gap-2">
+          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-2">
             <span className="font-mono text-lg font-semibold text-emerald-300">
               {metrics.verifiedRescueTargetsCount}
             </span>
-            <span className="font-mono text-[11px] text-slate-500">
+            <span className="font-mono text-[11px] text-slate-400">
               <span>Total Observations</span>: {metrics.totalObservations}
             </span>
           </div>
@@ -179,7 +205,7 @@ export function MissionControlPage({
               nbvRecommendations={nbvRecommendations}
               selectedSectorId={selectedSectorId}
               onSelectSector={onSelectSector}
-              heightClassName="h-[460px]"
+              heightClassName="h-[300px] sm:h-[380px] xl:h-[460px]"
             />
           </Panel>
         </div>
@@ -188,20 +214,18 @@ export function MissionControlPage({
         <div className="space-y-4 xl:col-span-5">
           <Panel
             title="Critical Investigation Zones"
-            subtitle="Click any priority zone to inspect supporting evidence and recommended action."
+            subtitle="Ranked by uncertainty × severity × population at stake; select a zone to inspect evidence or task reconnaissance."
           >
             <ul className="space-y-2">
-              {immediatePriorities.map((zone, idx) => {
+              {immediatePriorities.map(({ zone, risk, zoneRec, topDet }, idx) => {
                 const isSelected = zone.id === selectedSector?.id;
-                const zoneRec = nbvRecommendations.find((r) => r.sectorId === zone.id);
-                const topDet = detections.find((d) => d.sectorId === zone.id);
-                const risk = computeSectorRiskIndex(zone);
 
                 return (
                   <li key={zone.id}>
                     <button
                       type="button"
                       onClick={() => onSelectSector(zone.id)}
+                      aria-pressed={isSelected}
                       className={`w-full rounded border p-3 text-left transition-colors ${
                         isSelected
                           ? 'border-cyan-400/70 bg-[#121A2A]'
@@ -249,16 +273,16 @@ export function MissionControlPage({
               <div className="mt-4 rounded border border-[#1B2538] bg-[#090E18] p-3.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <span className="font-mono font-semibold text-slate-100">
+                    <h3 className="font-mono font-semibold text-slate-100">
                       {selectedSector.code} Evidence Brief
-                    </span>
+                    </h3>
                     <TruthStatusBadge
                       kind={
                         selectedSector.verificationStatus === 'verified' ? 'verified' : 'uncertain'
                       }
                     />
                   </div>
-                  <span className="font-mono text-[10px] text-slate-500">
+                  <span className="font-mono text-[10px] text-slate-400">
                     {formatCoords(selectedSector.centroid.lat, selectedSector.centroid.lng)}
                   </span>
                 </div>

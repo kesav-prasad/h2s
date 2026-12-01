@@ -553,4 +553,70 @@ describe('POST /api/gemini/analyze-image', () => {
     expect(thirdDifferentImage.body.cacheHit).toBe(false);
     expect(executorSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('retries temporary 503 errors and falls back only when configured & supported on /api/gemini/analyze-image', async () => {
+    process.env.GEMINI_API_KEY = 'test-key-placeholder';
+    const prevFallback = process.env.GEMINI_FALLBACK_MODELS;
+
+    try {
+      let attempt = 0;
+      const transient503Spy = vi.fn<MultimodalModelExecutor>(async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error('503 Service Unavailable: temporary overload');
+        }
+        return VALID_GEMINI_STRUCTURED_JSON;
+      });
+
+      const recovered = await dispatchMultipartRequest(transient503Spy, [
+        { name: 'sectorCode', value: 'SEC-A1' },
+        { name: 'modality', value: 'OBLIQUE_UAV' },
+        {
+          name: 'image',
+          file: {
+            filename: 'retry503.webp',
+            contentType: 'image/webp',
+            buffer: VALID_WEBP_BUFFER,
+          },
+        },
+      ]);
+
+      expect(recovered.status).toBe(200);
+      expect(transient503Spy).toHaveBeenCalledTimes(2);
+      expect(recovered.body.model).toBe('gemini-3.8-flash');
+
+      clearServerAnalysisCache();
+      process.env.GEMINI_FALLBACK_MODELS = 'gemini-2.5-flash';
+
+      const fallbackSpy = vi.fn<MultimodalModelExecutor>(async ({ model }) => {
+        if (model === 'gemini-3.8-flash') {
+          throw new Error('429 RESOURCE_EXHAUSTED');
+        }
+        return VALID_GEMINI_STRUCTURED_JSON;
+      });
+
+      const fallbackRes = await dispatchMultipartRequest(fallbackSpy, [
+        { name: 'sectorCode', value: 'SEC-A1' },
+        { name: 'modality', value: 'OBLIQUE_UAV' },
+        {
+          name: 'image',
+          file: {
+            filename: 'fallback.png',
+            contentType: 'image/png',
+            buffer: VALID_PNG_BUFFER,
+          },
+        },
+      ]);
+
+      expect(fallbackRes.status).toBe(200);
+      expect(fallbackRes.body.model).toBe('gemini-2.5-flash');
+      expect(fallbackSpy).toHaveBeenCalledTimes(4);
+    } finally {
+      if (prevFallback === undefined) {
+        delete process.env.GEMINI_FALLBACK_MODELS;
+      } else {
+        process.env.GEMINI_FALLBACK_MODELS = prevFallback;
+      }
+    }
+  });
 });

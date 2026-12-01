@@ -1,4 +1,4 @@
-import { getFirebaseIntegration } from '@/firebase/firebaseClient';
+import { getFirebaseIntegrationAsync } from '@/firebase/firebaseClient';
 import { fetchGeminiBackendStatus } from '@/gemini/geminiClient';
 import {
   SAMPLE_AI_ACTIVITY,
@@ -30,8 +30,10 @@ export function loadSampleDemonstrationDataset() {
 }
 
 export async function checkIntegrationStatus(): Promise<IntegrationStatus> {
-  const firebase = getFirebaseIntegration();
-  const gemini = await fetchGeminiBackendStatus();
+  const [firebase, gemini] = await Promise.all([
+    getFirebaseIntegrationAsync(),
+    fetchGeminiBackendStatus(),
+  ]);
 
   const dataMode = gemini.configured || firebase.configured ? 'hybrid' : 'sample';
 

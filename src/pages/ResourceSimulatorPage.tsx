@@ -1,14 +1,4 @@
-import { useMemo, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { Suspense, lazy, useId, useMemo, useState } from 'react';
 import { AlertTriangle, RotateCcw } from 'lucide-react';
 import { MetricReadout, PageHeader, Panel, ProvenanceTag } from '@/components/UiPrimitives';
 import { runResourceSimulation } from '@/intelligence/uncertaintyEngine';
@@ -27,6 +17,10 @@ interface ResourceSimulatorPageProps {
   onChangeSimParams: (params: SimulationParams) => void;
 }
 
+const SimulationProjectionChart = lazy(
+  () => import('@/components/charts/SimulationProjectionChart'),
+);
+
 const DEFAULT_PARAMS: SimulationParams = {
   availableUavs: 3,
   rescueTeams: 8,
@@ -42,6 +36,7 @@ export function ResourceSimulatorPage({
   onChangeSimParams,
 }: ResourceSimulatorPageProps) {
   const [validationError, setValidationError] = useState<string | null>(null);
+  const chartDescId = useId();
 
   function updateField<K extends keyof SimulationParams>(key: K, rawValue: number) {
     const next = { ...simParams, [key]: rawValue };
@@ -74,7 +69,7 @@ export function ResourceSimulatorPage({
       <PageHeader
         stageTag="05 · RESPONSE — RESOURCE SIMULATION"
         title="Resource Simulator"
-        description="Deterministic operational queuing model estimating UAV sortie waves, clearance timelines, and rescue bottlenecks."
+        description="Deterministic operational queuing simulator modeling how UAV fleet size, battery endurance, wind drag, and uncertainty thresholds impact recon clearance and SAR readiness."
         context={<ProvenanceTag provenance="sample_demonstration" />}
         actions={
           <button
@@ -156,7 +151,9 @@ export function ResourceSimulatorPage({
                   <label htmlFor="sim-uavs" className="text-slate-300">
                     Available Recon UAVs
                   </label>
-                  <span className="text-cyan-300">{simParams.availableUavs} aircraft</span>
+                  <span id="sim-uavs-output" className="text-cyan-300">
+                    {simParams.availableUavs} aircraft
+                  </span>
                 </div>
                 <input
                   id="sim-uavs"
@@ -165,8 +162,10 @@ export function ResourceSimulatorPage({
                   max={12}
                   step={1}
                   value={simParams.availableUavs}
+                  aria-valuetext={`${simParams.availableUavs} aircraft`}
+                  aria-describedby="sim-uavs-output"
                   onChange={(e) => updateField('availableUavs', Number(e.target.value))}
-                  className="mt-1.5 w-full accent-cyan-400"
+                  className="mt-1.5 w-full rounded accent-cyan-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
                 />
               </div>
 
@@ -175,7 +174,9 @@ export function ResourceSimulatorPage({
                   <label htmlFor="sim-teams" className="text-slate-300">
                     SAR & Extraction Teams
                   </label>
-                  <span className="text-cyan-300">{simParams.rescueTeams} teams</span>
+                  <span id="sim-teams-output" className="text-cyan-300">
+                    {simParams.rescueTeams} teams
+                  </span>
                 </div>
                 <input
                   id="sim-teams"
@@ -184,8 +185,10 @@ export function ResourceSimulatorPage({
                   max={24}
                   step={1}
                   value={simParams.rescueTeams}
+                  aria-valuetext={`${simParams.rescueTeams} teams`}
+                  aria-describedby="sim-teams-output"
                   onChange={(e) => updateField('rescueTeams', Number(e.target.value))}
-                  className="mt-1.5 w-full accent-cyan-400"
+                  className="mt-1.5 w-full rounded accent-cyan-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
                 />
               </div>
 
@@ -194,7 +197,9 @@ export function ResourceSimulatorPage({
                   <label htmlFor="sim-endurance" className="text-slate-300">
                     UAV Battery Endurance
                   </label>
-                  <span className="text-cyan-300">{simParams.uavEnduranceMin} min</span>
+                  <span id="sim-endurance-output" className="text-cyan-300">
+                    {simParams.uavEnduranceMin} min
+                  </span>
                 </div>
                 <input
                   id="sim-endurance"
@@ -203,8 +208,10 @@ export function ResourceSimulatorPage({
                   max={90}
                   step={2}
                   value={simParams.uavEnduranceMin}
+                  aria-valuetext={`${simParams.uavEnduranceMin} minutes`}
+                  aria-describedby="sim-endurance-output"
                   onChange={(e) => updateField('uavEnduranceMin', Number(e.target.value))}
-                  className="mt-1.5 w-full accent-cyan-400"
+                  className="mt-1.5 w-full rounded accent-cyan-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
                 />
               </div>
 
@@ -213,7 +220,9 @@ export function ResourceSimulatorPage({
                   <label htmlFor="sim-threshold" className="text-slate-300">
                     Uncertainty Trigger Threshold
                   </label>
-                  <span className="text-amber-300">{formatPct(simParams.uncertaintyThreshold)}</span>
+                  <span id="sim-threshold-output" className="text-amber-300">
+                    {formatPct(simParams.uncertaintyThreshold)}
+                  </span>
                 </div>
                 <input
                   id="sim-threshold"
@@ -222,8 +231,10 @@ export function ResourceSimulatorPage({
                   max={75}
                   step={5}
                   value={Math.round(simParams.uncertaintyThreshold * 100)}
+                  aria-valuetext={formatPct(simParams.uncertaintyThreshold)}
+                  aria-describedby="sim-threshold-output"
                   onChange={(e) => updateField('uncertaintyThreshold', Number(e.target.value) / 100)}
-                  className="mt-1.5 w-full accent-amber-400"
+                  className="mt-1.5 w-full rounded accent-amber-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
                 />
               </div>
 
@@ -232,7 +243,9 @@ export function ResourceSimulatorPage({
                   <label htmlFor="sim-weather" className="text-slate-300">
                     Weather / Headwind Drag
                   </label>
-                  <span className="text-red-300">{simParams.weatherDegradationPct}%</span>
+                  <span id="sim-weather-output" className="text-red-300">
+                    {simParams.weatherDegradationPct}%
+                  </span>
                 </div>
                 <input
                   id="sim-weather"
@@ -241,8 +254,10 @@ export function ResourceSimulatorPage({
                   max={55}
                   step={5}
                   value={simParams.weatherDegradationPct}
+                  aria-valuetext={`${simParams.weatherDegradationPct}%`}
+                  aria-describedby="sim-weather-output"
                   onChange={(e) => updateField('weatherDegradationPct', Number(e.target.value))}
-                  className="mt-1.5 w-full accent-red-400"
+                  className="mt-1.5 w-full rounded accent-red-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-cyan-400"
                 />
               </div>
             </div>
@@ -255,30 +270,28 @@ export function ResourceSimulatorPage({
             title="Projected Sector Uncertainty Reduction"
             subtitle="Comparison of initial epistemic uncertainty vs. post-NBV projected residual uncertainty."
           >
-            <div className="h-64 w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={chartData} margin={{ top: 10, right: 16, bottom: 8, left: 0 }}>
-                  <CartesianGrid stroke="#172238" strokeDasharray="3 3" vertical={false} />
-                  <XAxis dataKey="sector" tick={{ fill: '#CBD5E1', fontSize: 11 }} stroke="#24324D" />
-                  <YAxis
-                    domain={[0, 100]}
-                    unit="%"
-                    tick={{ fill: '#94A3B8', fontSize: 11 }}
-                    stroke="#24324D"
-                  />
-                  <Tooltip
-                    contentStyle={{
-                      backgroundColor: '#0B1120',
-                      borderColor: '#293856',
-                      fontSize: '12px',
-                      color: '#E2E8F0',
-                    }}
-                  />
-                  <Legend wrapperStyle={{ fontSize: '11px' }} />
-                  <Bar dataKey="initialPct" name="Current Uncertainty (%)" fill="#F59E0B" radius={[2, 2, 0, 0]} />
-                  <Bar dataKey="projectedPct" name="Post-NBV Projected (%)" fill="#22D3EE" radius={[2, 2, 0, 0]} />
-                </BarChart>
-              </ResponsiveContainer>
+            <p id={chartDescId} className="sr-only">
+              Projected uncertainty by sector:{' '}
+              {chartData
+                .map((d) => `${d.sector}: ${d.initialPct}% current to ${d.projectedPct}% projected`)
+                .join('; ')}
+              .
+            </p>
+            <div
+              className="h-64 w-full"
+              role="img"
+              aria-label="Projected sector uncertainty reduction chart"
+              aria-describedby={chartDescId}
+            >
+              <Suspense
+                fallback={
+                  <div className="flex h-full items-center justify-center font-mono text-xs text-slate-400">
+                    Loading projection chart...
+                  </div>
+                }
+              >
+                <SimulationProjectionChart data={chartData} />
+              </Suspense>
             </div>
           </Panel>
         </div>

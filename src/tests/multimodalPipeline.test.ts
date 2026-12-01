@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { SAMPLE_SECTORS } from '@/intelligence/sampleDataset';
 import {
   assessGeminiAnalysisUncertainty,
+  computeObservationEpistemicUncertainty,
+  inferUncertaintyDriverFromReasons,
   mapGeminiObservationsToDetectionRecords,
   rankInvestigationTargetsDeterministically,
 } from '@/intelligence/uncertaintyEngine';
@@ -101,5 +103,90 @@ describe('Multimodal Gemini -> Uncertainty Engine -> Deterministic NBV pipeline'
 
     const validJpg = new File([new Uint8Array(128)], 'aerial.jpg', { type: 'image/jpeg' });
     expect(validateClientImageFile(validJpg)).toBeNull();
+  });
+
+  it('classifies all 7 uncertainty drivers accurately from diagnostic reasons', () => {
+    expect(inferUncertaintyDriverFromReasons(['Low stratus cloud layer'])).toBe('cloud_occlusion');
+    expect(inferUncertaintyDriverFromReasons(['Dense mangrove tree canopy'])).toBe('canopy_cover');
+    expect(inferUncertaintyDriverFromReasons(['Hydrocarbon smoke plume'])).toBe('smoke_plume');
+    expect(inferUncertaintyDriverFromReasons(['Ambiguous thermal emissivity'])).toBe('thermal_ambiguity');
+    expect(inferUncertaintyDriverFromReasons(['Deep structural shadow'])).toBe('structural_shadow');
+    expect(inferUncertaintyDriverFromReasons(['SAR vs optical conflict'])).toBe('multi_pass_conflict');
+    expect(inferUncertaintyDriverFromReasons(['Stale capture window'])).toBe('temporal_decay');
+  });
+
+  it('computes bounded epistemic uncertainty and handles empty Gemini observation arrays', () => {
+    const maxed = computeObservationEpistemicUncertainty({
+      object_class: 'collapsed_span',
+      description: 'Occluded structure',
+      confidence: 0.05,
+      severity: 'critical',
+      bounding_box: { x: 10, y: 10, width: 100, height: 100 },
+      uncertainty_reasons: ['r1', 'r2', 'r3', 'r4'],
+      requires_verification: true,
+    });
+    expect(maxed).toBe(0.98);
+
+    const emptyResult: GeminiMultimodalAnalysisResult = {
+      ...SAMPLE_LIVE_RESULT,
+      analysis: {
+        scene_summary: 'Clear baseline tarmac.',
+        disaster_type: 'None',
+        observations: [],
+        critical_zones: [],
+        recommended_investigations: [],
+        limitations: ['Slight haze'],
+      },
+    };
+    const emptySummary = assessGeminiAnalysisUncertainty(emptyResult);
+    expect(emptySummary.lowConfidenceDetections).toHaveLength(0);
+    expect(emptySummary.overallUncertaintyScore).toBe(0.53);
+    expect(rankInvestigationTargetsDeterministically(emptyResult, SAMPLE_SECTORS[0]!)).toEqual([]);
+  });
+
+  it('selects optimal follow-up sensor modalities per uncertainty driver in deterministic NBV ranking', () => {
+    const sector = SAMPLE_SECTORS[0]!;
+    const multiDriverResult: GeminiMultimodalAnalysisResult = {
+      ...SAMPLE_LIVE_RESULT,
+      analysis: {
+        ...SAMPLE_LIVE_RESULT.analysis,
+        observations: [
+          {
+            object_class: 'canopy_shelter',
+            description: 'Dwelling under foliage',
+            confidence: 0.5,
+            severity: 'high',
+            bounding_box: { x: 10, y: 10, width: 80, height: 80 },
+            uncertainty_reasons: ['Dense tree canopy'],
+            requires_verification: true,
+          },
+          {
+            object_class: 'substation_fire',
+            description: 'Transformer hotspot',
+            confidence: 0.5,
+            severity: 'high',
+            bounding_box: { x: 100, y: 10, width: 80, height: 80 },
+            uncertainty_reasons: ['Thick smoke plume'],
+            requires_verification: true,
+          },
+          {
+            object_class: 'heat_signature',
+            description: 'Warm cluster near metal roof',
+            confidence: 0.5,
+            severity: 'high',
+            bounding_box: { x: 200, y: 10, width: 80, height: 80 },
+            uncertainty_reasons: ['Thermal reflection ambiguity'],
+            requires_verification: true,
+          },
+        ],
+      },
+    };
+
+    const ranked = rankInvestigationTargetsDeterministically(multiDriverResult, sector);
+    expect(ranked).toHaveLength(3);
+    const byClass = new Map(ranked.map((t) => [t.objectClass, t]));
+    expect(byClass.get('canopy_shelter')?.recommendedModality).toBe('LIDAR');
+    expect(byClass.get('substation_fire')?.recommendedModality).toBe('SAR_RADAR');
+    expect(byClass.get('heat_signature')?.recommendedModality).toBe('THERMAL_IR');
   });
 });

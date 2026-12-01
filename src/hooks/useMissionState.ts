@@ -47,9 +47,16 @@ export function useMissionState() {
     message: 'Sample Demonstration Dataset loaded.',
   });
 
+  const [isCheckingIntegrations, setIsCheckingIntegrations] = useState(false);
+
   const refreshIntegrations = useCallback(async () => {
-    const status = await checkIntegrationStatus();
-    setIntegrationStatus(status);
+    setIsCheckingIntegrations(true);
+    try {
+      const status = await checkIntegrationStatus();
+      setIntegrationStatus(status);
+    } finally {
+      setIsCheckingIntegrations(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -168,6 +175,7 @@ export function useMissionState() {
     simParams,
     setSimParams,
     integrationStatus,
+    isCheckingIntegrations,
     refreshIntegrations,
     updateNbvStatus,
     ingestGeminiAnalysis,

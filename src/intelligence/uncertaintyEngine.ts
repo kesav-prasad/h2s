@@ -38,27 +38,36 @@ export function computeMissionMetrics(
   rescueTargets: RescueTarget[],
   uncertaintyThreshold = 0.5,
 ): MissionMetrics {
-  const potentiallyAffectedPeople = sectors.reduce(
-    (sum, s) => sum + s.potentiallyAffectedPeople,
-    0,
-  );
-  const uncertainDetectionsCount = detections.filter(
-    (d) => d.epistemicUncertainty >= uncertaintyThreshold || d.verificationState === 'uncertain',
-  ).length;
-  const criticalInvestigationZonesCount = sectors.filter(
-    (s) => s.investigationPriority === 'critical' || s.investigationPriority === 'high',
-  ).length;
-  const meanUncertainty =
-    sectors.length > 0
-      ? sectors.reduce((sum, s) => sum + s.uncertaintyScore, 0) / sectors.length
-      : 0;
+  let potentiallyAffectedPeople = 0;
+  let criticalInvestigationZonesCount = 0;
+  let totalUncertainty = 0;
 
-  const verifiedRescueTargetsCount = rescueTargets.filter(
-    (t) => !t.requiresInvestigationFirst,
-  ).length;
-  const heldForReconTargetsCount = rescueTargets.filter(
-    (t) => t.requiresInvestigationFirst,
-  ).length;
+  for (const s of sectors) {
+    potentiallyAffectedPeople += s.potentiallyAffectedPeople;
+    totalUncertainty += s.uncertaintyScore;
+    if (s.investigationPriority === 'critical' || s.investigationPriority === 'high') {
+      criticalInvestigationZonesCount += 1;
+    }
+  }
+
+  let uncertainDetectionsCount = 0;
+  for (const d of detections) {
+    if (d.epistemicUncertainty >= uncertaintyThreshold || d.verificationState === 'uncertain') {
+      uncertainDetectionsCount += 1;
+    }
+  }
+
+  let verifiedRescueTargetsCount = 0;
+  let heldForReconTargetsCount = 0;
+  for (const t of rescueTargets) {
+    if (t.requiresInvestigationFirst) {
+      heldForReconTargetsCount += 1;
+    } else {
+      verifiedRescueTargetsCount += 1;
+    }
+  }
+
+  const meanUncertainty = sectors.length > 0 ? totalUncertainty / sectors.length : 0;
 
   return {
     totalObservations: observationCount,
@@ -81,7 +90,10 @@ export function computeSectorRiskIndex(sector: DisasterSector): number {
 }
 
 export function rankSectorsByInvestigationNeed(sectors: DisasterSector[]): DisasterSector[] {
-  return [...sectors].sort((a, b) => computeSectorRiskIndex(b) - computeSectorRiskIndex(a));
+  return sectors
+    .map((sector) => ({ sector, risk: computeSectorRiskIndex(sector) }))
+    .sort((a, b) => b.risk - a.risk)
+    .map((entry) => entry.sector);
 }
 
 /**
@@ -166,48 +178,59 @@ export function assessGeminiAnalysisUncertainty(
   result: GeminiMultimodalAnalysisResult,
 ): UncertaintyAssessmentSummary {
   const observations = result.analysis.observations;
-
-  const lowConfidenceDetections = observations.filter((obs) => obs.confidence < 0.65);
-
-  const occludedRegions = observations.filter((obs) =>
-    /occlud|obscur|cloud|canopy|foliage|smoke|shadow|blocked|hidden|cover/.test(
-      observationTextBlob(obs),
-    ),
-  );
-
-  const ambiguousObjects = observations.filter(
-    (obs) =>
-      obs.requires_verification ||
-      /ambig|unclear|blur|indistinct|unverified|possible|suspected|low resolution|oblique/.test(
-        observationTextBlob(obs),
-      ),
-  );
-
-  const conflictingObservations = observations.filter((obs) =>
-    /conflict|contradict|inconsistent|mismatch|diverg|competing/.test(observationTextBlob(obs)),
-  );
+  const lowConfidenceDetections: GeminiStructuredObservation[] = [];
+  const occludedRegions: GeminiStructuredObservation[] = [];
+  const ambiguousObjects: GeminiStructuredObservation[] = [];
+  const conflictingObservations: GeminiStructuredObservation[] = [];
 
   const areaSet = new Set<string>();
   for (const inv of result.analysis.recommended_investigations) {
-    if (inv.trim()) areaSet.add(inv.trim());
+    const trimmed = inv.trim();
+    if (trimmed) areaSet.add(trimmed);
   }
   for (const zone of result.analysis.critical_zones) {
-    if (zone.trim()) areaSet.add(zone.trim());
+    const trimmed = zone.trim();
+    if (trimmed) areaSet.add(trimmed);
   }
+
+  const allReasons: string[] = [];
+  let totalObsUncertainty = 0;
+
   for (const obs of observations) {
-    if (obs.confidence < 0.65 || obs.requires_verification) {
+    const blob = observationTextBlob(obs);
+    const isLowConfidence = obs.confidence < 0.65;
+
+    if (isLowConfidence) {
+      lowConfidenceDetections.push(obs);
+    }
+    if (/occlud|obscur|cloud|canopy|foliage|smoke|shadow|blocked|hidden|cover/.test(blob)) {
+      occludedRegions.push(obs);
+    }
+    if (
+      obs.requires_verification ||
+      /ambig|unclear|blur|indistinct|unverified|possible|suspected|low resolution|oblique/.test(blob)
+    ) {
+      ambiguousObjects.push(obs);
+    }
+    if (/conflict|contradict|inconsistent|mismatch|diverg|competing/.test(blob)) {
+      conflictingObservations.push(obs);
+    }
+    if (isLowConfidence || obs.requires_verification) {
       areaSet.add(`${obs.object_class}: ${obs.description}`);
     }
+
+    for (const reason of obs.uncertainty_reasons) {
+      allReasons.push(reason);
+    }
+    totalObsUncertainty += computeObservationEpistemicUncertainty(obs);
   }
 
-  const allReasons = observations.flatMap((o) => o.uncertainty_reasons).concat(result.analysis.limitations);
-  const dominantDriver = inferUncertaintyDriverFromReasons(allReasons);
+  for (const lim of result.analysis.limitations) {
+    allReasons.push(lim);
+  }
 
-  const avgObsUncertainty =
-    observations.length > 0
-      ? observations.reduce((sum, o) => sum + computeObservationEpistemicUncertainty(o), 0) /
-        observations.length
-      : 0.5;
+  const dominantDriver = inferUncertaintyDriverFromReasons(allReasons);
+  const avgObsUncertainty = observations.length > 0 ? totalObsUncertainty / observations.length : 0.5;
   const limitationPenalty = Math.min(0.15, result.analysis.limitations.length * 0.03);
   const overallUncertaintyScore =
     Math.round(Math.min(0.98, avgObsUncertainty + limitationPenalty) * 100) / 100;
@@ -403,20 +426,36 @@ export function runResourceSimulation(
   const effectiveEndurance = Math.max(12, params.uavEnduranceMin / weatherFactor);
   const turnaroundMin = 14; // battery swap + data offload
 
-  const targetSectors = sectors.filter((s) => s.uncertaintyScore >= params.uncertaintyThreshold);
-  const relevantRecs = recommendations.filter((r) =>
-    targetSectors.some((s) => s.id === r.sectorId),
-  );
+  const targetSectorRankMap = new Map<string, number>();
+  for (const sector of sectors) {
+    if (sector.uncertaintyScore >= params.uncertaintyThreshold) {
+      targetSectorRankMap.set(sector.id, targetSectorRankMap.size);
+    }
+  }
 
+  const recBySectorId = new Map<string, NextBestViewRecommendation>();
+  let relevantRecCount = 0;
+  let relevantRecFlightMinutes = 0;
+  for (const rec of recommendations) {
+    if (!recBySectorId.has(rec.sectorId)) {
+      recBySectorId.set(rec.sectorId, rec);
+    }
+    if (targetSectorRankMap.has(rec.sectorId)) {
+      relevantRecCount += 1;
+      relevantRecFlightMinutes += rec.estimatedFlightMin * weatherFactor;
+    }
+  }
+
+  const targetSectorCount = targetSectorRankMap.size;
   // Each target sector without an explicit NBV still requires baseline 14 min sweep if above threshold
   const baseFlightMinutes =
-    relevantRecs.length > 0
-      ? relevantRecs.reduce((sum, r) => sum + r.estimatedFlightMin * weatherFactor, 0) +
-        Math.max(0, targetSectors.length - relevantRecs.length) * 14 * weatherFactor
-      : targetSectors.length * 14 * weatherFactor;
+    relevantRecCount > 0
+      ? relevantRecFlightMinutes +
+        Math.max(0, targetSectorCount - relevantRecCount) * 14 * weatherFactor
+      : targetSectorCount * 14 * weatherFactor;
 
   const sortiesNeeded = Math.max(
-    targetSectors.length,
+    targetSectorCount,
     Math.ceil(baseFlightMinutes / effectiveEndurance),
   );
   const missionWaves = Math.max(1, Math.ceil(sortiesNeeded / params.availableUavs));
@@ -425,14 +464,16 @@ export function runResourceSimulation(
   const estimatedClearanceHours =
     Math.round(((missionWaves * avgSortieCycleMin) / 60) * 10) / 10;
 
-  const meanUncertaintyBefore =
-    sectors.length > 0
-      ? sectors.reduce((sum, s) => sum + s.uncertaintyScore, 0) / sectors.length
-      : 0;
+  let totalUncertaintyBefore = 0;
+  let totalUncertaintyAfter = 0;
+  let totalRescueCoverage = 0;
+  const rescueCapacityRatio = Math.min(1, params.rescueTeams / Math.max(1, sectors.length * 2));
 
   const sectorProjections = sectors.map((sector) => {
-    const rec = recommendations.find((r) => r.sectorId === sector.id);
-    const needsRecon = sector.uncertaintyScore >= params.uncertaintyThreshold;
+    totalUncertaintyBefore += sector.uncertaintyScore;
+    const rec = recBySectorId.get(sector.id);
+    const rankIndex = targetSectorRankMap.get(sector.id);
+    const needsRecon = rankIndex !== undefined;
     const projectedUncertainty = needsRecon
       ? rec
         ? rec.expectedUncertaintyAfter
@@ -440,31 +481,31 @@ export function runResourceSimulation(
       : sector.uncertaintyScore;
 
     const baseFlight = rec ? rec.estimatedFlightMin * weatherFactor : 14 * weatherFactor;
-    const rankIndex = Math.max(0, targetSectors.findIndex((s) => s.id === sector.id));
-    const waveIndex = Math.floor(rankIndex / params.availableUavs);
+    const waveIndex = Math.floor((rankIndex ?? 0) / params.availableUavs);
     const sortieEtaMin = needsRecon
       ? Math.round(baseFlight + waveIndex * (effectiveEndurance + turnaroundMin))
       : 0;
 
-    const rescueCapacityRatio = Math.min(1, params.rescueTeams / Math.max(1, sectors.length * 2));
     const verificationBoost = 1 - projectedUncertainty * 0.65;
     const rescueCoveragePct = Math.round(rescueCapacityRatio * verificationBoost * 100);
+
+    const roundedProjected = Math.round(projectedUncertainty * 100) / 100;
+    totalUncertaintyAfter += roundedProjected;
+    totalRescueCoverage += rescueCoveragePct;
 
     return {
       sectorCode: sector.code,
       sectorName: sector.name,
       initialUncertainty: Math.round(sector.uncertaintyScore * 100) / 100,
-      projectedUncertainty: Math.round(projectedUncertainty * 100) / 100,
+      projectedUncertainty: roundedProjected,
       sortieEtaMin,
       rescueCoveragePct,
     };
   });
 
+  const meanUncertaintyBefore = sectors.length > 0 ? totalUncertaintyBefore / sectors.length : 0;
   const meanUncertaintyAfter =
-    sectorProjections.length > 0
-      ? sectorProjections.reduce((sum, p) => sum + p.projectedUncertainty, 0) /
-        sectorProjections.length
-      : 0;
+    sectorProjections.length > 0 ? totalUncertaintyAfter / sectorProjections.length : 0;
 
   const uncertaintyReductionPct =
     meanUncertaintyBefore > 0
@@ -473,18 +514,15 @@ export function runResourceSimulation(
 
   const verifiedRescueCapacityPct =
     sectorProjections.length > 0
-      ? Math.round(
-          sectorProjections.reduce((sum, p) => sum + p.rescueCoveragePct, 0) /
-            sectorProjections.length,
-        )
+      ? Math.round(totalRescueCoverage / sectorProjections.length)
       : 0;
 
   let bottleneckWarning: string | null = null;
   if (params.weatherDegradationPct >= 40) {
     bottleneckWarning =
       'Severe headwind degradation (>40%) cuts effective UAV endurance below single-pass harbor loiter margin.';
-  } else if (params.availableUavs < targetSectors.length && missionWaves >= 3) {
-    bottleneckWarning = `UAV fleet (${params.availableUavs}) requires ${missionWaves} sequential battery waves to clear ${targetSectors.length} uncertain sectors.`;
+  } else if (params.availableUavs < targetSectorCount && missionWaves >= 3) {
+    bottleneckWarning = `UAV fleet (${params.availableUavs}) requires ${missionWaves} sequential battery waves to clear ${targetSectorCount} uncertain sectors.`;
   } else if (params.rescueTeams < 6) {
     bottleneckWarning =
       'Ground rescue capacity (<6 teams) lags behind aerial verification rate; dispatch queue will back up.';

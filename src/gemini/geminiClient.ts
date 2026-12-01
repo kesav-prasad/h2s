@@ -15,7 +15,7 @@ const API_BASE = (import.meta.env.VITE_API_BASE_URL?.trim() || '/api').replace(/
 
 export const CLIENT_ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'] as const;
 export const CLIENT_MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
-const CLIENT_REQUEST_TIMEOUT_MS = 45_000;
+const CLIENT_REQUEST_TIMEOUT_MS = 65_000;
 const MAX_CLIENT_CACHE_ENTRIES = 25;
 
 export interface GeminiBackendStatus {
@@ -71,10 +71,17 @@ const inFlightClientRequests = new Map<
   string,
   Promise<GeminiImageUploadAnalysisResponse | GeminiErrorResponse>
 >();
+let inFlightStatusRequest: Promise<GeminiBackendStatus> | null = null;
+const inFlightImageryRequests = new Map<
+  string,
+  Promise<GeminiAnalysisResponse | GeminiErrorResponse>
+>();
 
 export function clearClientAnalysisCache(): void {
   clientAnalysisCache.clear();
   inFlightClientRequests.clear();
+  inFlightStatusRequest = null;
+  inFlightImageryRequests.clear();
 }
 
 export async function computeBlobSha256Hex(blob: Blob): Promise<string> {
@@ -109,43 +116,53 @@ export async function buildClientAnalysisCacheKey(input: {
 }
 
 export async function fetchGeminiBackendStatus(): Promise<GeminiBackendStatus> {
-  try {
+  if (inFlightStatusRequest) {
+    return inFlightStatusRequest;
+  }
+
+  inFlightStatusRequest = (async (): Promise<GeminiBackendStatus> => {
     const controller = new AbortController();
     const timeout = window.setTimeout(() => controller.abort(), 2500);
-    const response = await fetch(`${API_BASE}/gemini/status`, {
-      signal: controller.signal,
-    });
-    window.clearTimeout(timeout);
+    try {
+      const response = await fetch(`${API_BASE}/gemini/status`, {
+        signal: controller.signal,
+      });
 
-    if (!response.ok) {
+      if (!response.ok) {
+        return {
+          reachable: false,
+          configured: false,
+          model: null,
+          mode: 'backend_offline',
+        };
+      }
+
+      const data = (await response.json()) as {
+        configured: boolean;
+        model: string;
+        mode: 'gemini_live_ready' | 'sample_demonstration_only';
+      };
+
+      return {
+        reachable: true,
+        configured: Boolean(data.configured),
+        model: data.model ?? null,
+        mode: data.mode ?? 'sample_demonstration_only',
+      };
+    } catch {
       return {
         reachable: false,
         configured: false,
         model: null,
         mode: 'backend_offline',
       };
+    } finally {
+      window.clearTimeout(timeout);
+      inFlightStatusRequest = null;
     }
+  })();
 
-    const data = (await response.json()) as {
-      configured: boolean;
-      model: string;
-      mode: 'gemini_live_ready' | 'sample_demonstration_only';
-    };
-
-    return {
-      reachable: true,
-      configured: Boolean(data.configured),
-      model: data.model ?? null,
-      mode: data.mode ?? 'sample_demonstration_only',
-    };
-  } catch {
-    return {
-      reachable: false,
-      configured: false,
-      model: null,
-      mode: 'backend_offline',
-    };
-  }
+  return inFlightStatusRequest;
 }
 
 export function validateClientImageFile(file: File): GeminiErrorResponse | null {
@@ -235,31 +252,8 @@ export async function analyzeUploadedDisasterImage(input: {
     };
   }
 
-  let preprocessed: PreprocessedImageResult;
-  try {
-    preprocessed = await preprocessDisasterImage(input.file, {
-      maxDimension: input.maxDimension ?? DEFAULT_MAX_IMAGE_DIMENSION,
-      signal: input.signal,
-    });
-  } catch (err) {
-    if (err instanceof DOMException && err.name === 'AbortError') {
-      return {
-        ok: false,
-        code: 'REQUEST_CANCELLED',
-        message: 'Image preparation cancelled by operator.',
-      };
-    }
-    return {
-      ok: false,
-      code: 'VALIDATION_ERROR',
-      message: err instanceof Error ? err.message : 'Failed to preprocess image.',
-    };
-  }
-
-  const processedCheck = validateClientImageFile(preprocessed.processedFile);
-  if (processedCheck) return processedCheck;
-
-  // Deduplicate identical concurrent in-flight requests
+  // Deduplicate identical concurrent in-flight requests BEFORE preprocessing so concurrent
+  // callers don't redundantly decode, resize, and recompress the same image.
   const existingInFlight = inFlightClientRequests.get(originalCacheKey);
   if (existingInFlight) {
     return existingInFlight;
@@ -268,6 +262,30 @@ export async function analyzeUploadedDisasterImage(input: {
   const executionPromise = (async (): Promise<
     GeminiImageUploadAnalysisResponse | GeminiErrorResponse
   > => {
+    let preprocessed: PreprocessedImageResult;
+    try {
+      preprocessed = await preprocessDisasterImage(input.file, {
+        maxDimension: input.maxDimension ?? DEFAULT_MAX_IMAGE_DIMENSION,
+        signal: input.signal,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        return {
+          ok: false,
+          code: 'REQUEST_CANCELLED',
+          message: 'Image preparation cancelled by operator.',
+        };
+      }
+      return {
+        ok: false,
+        code: 'VALIDATION_ERROR',
+        message: err instanceof Error ? err.message : 'Failed to preprocess image.',
+      };
+    }
+
+    const processedCheck = validateClientImageFile(preprocessed.processedFile);
+    if (processedCheck) return processedCheck;
+
     const controller = new AbortController();
     let timedOut = false;
 
@@ -311,6 +329,15 @@ export async function analyzeUploadedDisasterImage(input: {
       try {
         body = (await response.json()) as Record<string, unknown>;
       } catch {
+        if (response.status === 404) {
+          return {
+            ok: false,
+            code: 'API_ERROR',
+            message:
+              `Backend endpoint not found (HTTP 404 at ${API_BASE}/gemini/analyze-image). ` +
+              `Ensure the LIFELINE backend is running/restarted ("npm run dev:api") and VITE_API_BASE_URL is configured.`,
+          };
+        }
         return {
           ok: false,
           code: 'API_ERROR',
@@ -439,46 +466,66 @@ export async function requestImageryAnalysis(input: {
     };
   }
 
-  try {
-    const response = await fetch(`${API_BASE}/gemini/analyze-imagery`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(parsed.data),
-    });
+  const dedupeKey = [
+    parsed.data.observationId.trim(),
+    parsed.data.sectorCode.trim().toUpperCase(),
+    parsed.data.modality,
+    parsed.data.uncertaintyFocus.trim().toLowerCase(),
+    (parsed.data.operatorNotes ?? '').trim().toLowerCase(),
+  ].join(':');
 
-    const body = (await response.json()) as Record<string, unknown>;
-    if (!response.ok) {
-      const errorCode =
-        body.error === 'GEMINI_NOT_CONFIGURED'
-          ? 'GEMINI_NOT_CONFIGURED'
-          : body.error === 'VALIDATION_ERROR'
-            ? 'VALIDATION_ERROR'
-            : 'API_ERROR';
+  const existing = inFlightImageryRequests.get(dedupeKey);
+  if (existing) {
+    return existing;
+  }
+
+  const requestPromise = (async (): Promise<GeminiAnalysisResponse | GeminiErrorResponse> => {
+    try {
+      const response = await fetch(`${API_BASE}/gemini/analyze-imagery`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(parsed.data),
+      });
+
+      const body = (await response.json()) as Record<string, unknown>;
+      if (!response.ok) {
+        const errorCode =
+          body.error === 'GEMINI_NOT_CONFIGURED'
+            ? 'GEMINI_NOT_CONFIGURED'
+            : body.error === 'VALIDATION_ERROR'
+              ? 'VALIDATION_ERROR'
+              : 'API_ERROR';
+        return {
+          ok: false,
+          code: errorCode,
+          message:
+            typeof body.message === 'string'
+              ? body.message
+              : 'Backend rejected Gemini imagery analysis request.',
+        };
+      }
+
+      return {
+        ok: true,
+        observationId: String(body.observationId),
+        sectorCode: String(body.sectorCode),
+        model: String(body.model),
+        assessmentText: String(body.assessmentText),
+        generatedAtIso: String(body.generatedAtIso),
+        provenance: 'gemini_live',
+      };
+    } catch {
       return {
         ok: false,
-        code: errorCode,
+        code: 'BACKEND_UNREACHABLE',
         message:
-          typeof body.message === 'string'
-            ? body.message
-            : 'Backend rejected Gemini imagery analysis request.',
+          'Backend proxy (/api/gemini/analyze-imagery) is not running. Start backend with `npm run dev:api` and set GEMINI_API_KEY in .env for live inference.',
       };
+    } finally {
+      inFlightImageryRequests.delete(dedupeKey);
     }
+  })();
 
-    return {
-      ok: true,
-      observationId: String(body.observationId),
-      sectorCode: String(body.sectorCode),
-      model: String(body.model),
-      assessmentText: String(body.assessmentText),
-      generatedAtIso: String(body.generatedAtIso),
-      provenance: 'gemini_live',
-    };
-  } catch {
-    return {
-      ok: false,
-      code: 'BACKEND_UNREACHABLE',
-      message:
-        'Backend proxy (/api/gemini/analyze-imagery) is not running. Start backend with `npm run dev:api` and set GEMINI_API_KEY in .env for live inference.',
-    };
-  }
+  inFlightImageryRequests.set(dedupeKey, requestPromise);
+  return requestPromise;
 }

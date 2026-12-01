@@ -34,7 +34,7 @@ export function AssessmentReportsPage({
   );
 
   const activeReport =
-    filteredReports.find((r) => r.id === selectedReportId) ?? filteredReports[0] ?? reports[0];
+    filteredReports.find((r) => r.id === selectedReportId) ?? filteredReports[0] ?? null;
 
   function buildMarkdownSitrep(report: AssessmentReport): string {
     return [
@@ -80,20 +80,25 @@ export function AssessmentReportsPage({
       <PageHeader
         stageTag="05 · RESPONSE — SITUATIONAL INTELLIGENCE REPORTS"
         title="Assessment Reports"
-        description="Auditable situational intelligence briefs (SITREPs) documenting uncertainty reasoning and Next-Best-View recommendations."
+        description="Exportable, provenance-tagged situational intelligence briefs (SITREPs) documenting verified evidence, epistemic uncertainty audits, and Next-Best-View tasking."
         context={<ProvenanceTag provenance="sample_demonstration" />}
         actions={
-          <select
-            value={classificationFilter}
-            onChange={(e) => setClassificationFilter(e.target.value)}
-            aria-label="Filter reports by classification"
-            className="rounded border border-[#283650] bg-[#0D131F] px-2.5 py-1.5 text-xs text-slate-200 focus-visible:outline-2 focus-visible:outline-cyan-400"
-          >
-            <option value="ALL">All Report Types</option>
-            <option value="OPERATIONAL_BRIEF">Operational Briefs</option>
-            <option value="UNCERTAINTY_AUDIT">Uncertainty Audits</option>
-            <option value="RESCUE_PRIORITY_BRIEF">Rescue Priority Briefs</option>
-          </select>
+          <div className="w-full sm:w-auto">
+            <label htmlFor="report-classification-filter" className="sr-only">
+              Filter reports by classification
+            </label>
+            <select
+              id="report-classification-filter"
+              value={classificationFilter}
+              onChange={(e) => setClassificationFilter(e.target.value)}
+              className="w-full rounded border border-[#283650] bg-[#0D131F] px-2.5 py-1.5 text-xs text-slate-200 focus-visible:outline-2 focus-visible:outline-cyan-400 sm:w-auto"
+            >
+              <option value="ALL">All Report Types</option>
+              <option value="OPERATIONAL_BRIEF">Operational Briefs</option>
+              <option value="UNCERTAINTY_AUDIT">Uncertainty Audits</option>
+              <option value="RESCUE_PRIORITY_BRIEF">Rescue Priority Briefs</option>
+            </select>
+          </div>
         }
       />
 
@@ -103,33 +108,40 @@ export function AssessmentReportsPage({
             title="Generated Briefs"
             subtitle={`${filteredReports.length} archived reports`}
           >
-            <ul className="space-y-2">
-              {filteredReports.map((rep) => {
-                const isActive = rep.id === activeReport?.id;
-                return (
-                  <li key={rep.id}>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedReportId(rep.id)}
-                      className={`w-full rounded border p-3 text-left transition-colors ${
-                        isActive
-                          ? 'border-cyan-400/70 bg-[#11192C]'
-                          : 'border-[#1C273E] bg-[#080D1A] hover:border-[#293856]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-mono text-[10px] text-cyan-300">{rep.id}</span>
-                        <StatusBadge label={rep.classification.replace('_', ' ')} tone="neutral" />
-                      </div>
-                      <div className="mt-1 text-xs font-medium text-slate-100">{rep.title}</div>
-                      <div className="mt-1 font-mono text-[10px] text-slate-400">
-                        {formatUtcDateTime(rep.generatedAtIso)}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+            {filteredReports.length === 0 ? (
+              <p className="text-xs text-slate-400">
+                No archived reports match the selected classification.
+              </p>
+            ) : (
+              <ul className="space-y-2">
+                {filteredReports.map((rep) => {
+                  const isActive = rep.id === activeReport?.id;
+                  return (
+                    <li key={rep.id}>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedReportId(rep.id)}
+                        aria-current={isActive ? 'true' : undefined}
+                        className={`w-full rounded border p-3 text-left transition-colors ${
+                          isActive
+                            ? 'border-cyan-400/70 bg-[#11192C]'
+                            : 'border-[#1C273E] bg-[#080D1A] hover:border-[#293856]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-mono text-[10px] text-cyan-300">{rep.id}</span>
+                          <StatusBadge label={rep.classification.replace('_', ' ')} tone="neutral" />
+                        </div>
+                        <div className="mt-1 text-xs font-medium text-slate-100">{rep.title}</div>
+                        <div className="mt-1 font-mono text-[10px] text-slate-400">
+                          {formatUtcDateTime(rep.generatedAtIso)}
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
           </Panel>
         </div>
 
@@ -139,7 +151,7 @@ export function AssessmentReportsPage({
               title={activeReport.title}
               subtitle={`${activeReport.authorAgent} · ${formatUtcDateTime(activeReport.generatedAtIso)}`}
               action={
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
                     onClick={() =>

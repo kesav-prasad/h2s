@@ -50,8 +50,10 @@ export const WORKFLOW_STAGES: {
   },
 ];
 
+const NUMBER_FORMATTER = new Intl.NumberFormat('en-US');
+
 export function formatNumber(value: number): string {
-  return new Intl.NumberFormat('en-US').format(Math.round(value));
+  return NUMBER_FORMATTER.format(Math.round(value));
 }
 
 export function formatPct(ratio: number, decimals = 0): string {
